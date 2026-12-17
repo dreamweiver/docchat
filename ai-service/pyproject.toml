@@ -1,0 +1,37 @@
+[project]
+name = "docchat-ai-service"
+version = "0.1.0"
+description = "DocChat Phase 1 — plain RAG over PDFs (FastAPI + pgvector + Gemini)"
+requires-python = ">=3.11"
+dependencies = [
+    "fastapi>=0.115",
+    "uvicorn[standard]>=0.32",
+    "python-multipart>=0.0.12",    # required by FastAPI for file uploads (/ingest)
+    "psycopg[binary]>=3.2",       # Postgres driver (sync, simple for Phase 1)
+    "pgvector>=0.3",               # register the vector type with psycopg
+    "google-genai>=1.0",          # Gemini SDK (current: `from google import genai`)
+    "pypdf>=5.1",                  # PDF text extraction (per page)
+    "python-dotenv>=1.0",
+    "pydantic>=2.9",
+    "pydantic-settings>=2.6",
+]
+
+[dependency-groups]
+dev = [
+    "pytest>=8.3",
+    "httpx>=0.27",                 # FastAPI TestClient transport
+    "ruff>=0.8",                   # linter + formatter
+]
+
+[tool.pytest.ini_options]
+pythonpath = ["."]
+testpaths = ["tests"]
+
+[tool.ruff]
+line-length = 100
+target-version = "py311"
+
+[tool.ruff.lint]
+# pycodestyle, pyflakes, isort, bugbear, pyupgrade, simplify
+select = ["E", "F", "I", "B", "UP", "SIM"]
+
