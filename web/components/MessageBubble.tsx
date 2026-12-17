@@ -16,10 +16,10 @@ function MessageBubbleComponent({ message }: MessageBubbleProps) {
     <div className={`flex ${isUser ? 'justify-end' : 'justify-start'}`}>
       <div
         className={`max-w-[80%] rounded-2xl px-4 py-2.5 ${
-          isUser ? 'bg-emerald-600 text-white' : 'bg-gray-100 text-gray-900'
+          isUser ? 'bg-primary text-primary-foreground' : 'bg-muted text-foreground'
         }`}
       >
-        <p className="whitespace-pre-wrap text-sm leading-relaxed">
+        <p className="text-sm leading-relaxed whitespace-pre-wrap">
           {message.content || (isUser ? '' : '…')}
         </p>
         {!isUser && message.citations ? <Citations citations={message.citations} /> : null}

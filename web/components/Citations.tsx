@@ -20,7 +20,7 @@ function CitationsComponent({ citations }: CitationsProps) {
       {citations.map((c, i) => (
         <span
           key={`${c.page_start}-${c.page_end}-${i}`}
-          className="rounded-full bg-emerald-100 px-2 py-0.5 text-xs font-medium text-emerald-800"
+          className="bg-accent text-accent-foreground rounded-full px-2 py-0.5 text-xs font-medium"
           title={`relevance ${c.score.toFixed(3)}`}
         >
           {formatPages(c)}

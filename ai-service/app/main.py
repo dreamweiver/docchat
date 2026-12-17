@@ -1,4 +1,4 @@
-"""FastAPI app: /health, /ingest, /chat (SSE streaming)."""
+"""FastAPI app: /health, /config, /ingest, /chat (SSE streaming), DELETE /documents/{id}."""
 
 from __future__ import annotations
 
@@ -6,12 +6,14 @@ import json
 import os
 import tempfile
 
-from fastapi import FastAPI, File, UploadFile
+from fastapi import FastAPI, File, HTTPException, UploadFile
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import RedirectResponse, StreamingResponse
 from pydantic import BaseModel
 
 from app.chat import answer_stream
+from app.config import settings
+from app.documents import delete_document, document_exists
 from app.ingest import ingest_pdf
 
 app = FastAPI(title="DocChat AI Service", version="0.1.0")
@@ -36,6 +38,12 @@ def health() -> dict:
     return {"status": "ok"}
 
 
+@app.get("/config")
+def get_config() -> dict:
+    """Public, non-secret config the UI needs — e.g. the retention window to display."""
+    return {"retention_hours": settings.retention_hours}
+
+
 @app.post("/ingest")
 async def ingest(file: UploadFile = File(...)) -> dict:  # noqa: B008 (FastAPI dependency idiom)
     # Save upload to a temp file; pypdf reads from a path.
@@ -52,6 +60,29 @@ async def ingest(file: UploadFile = File(...)) -> dict:  # noqa: B008 (FastAPI d
 class ChatRequest(BaseModel):
     document_id: str
     question: str
+
+
+@app.get("/documents/{document_id}/exists")
+def document_exists_route(document_id: str) -> dict:
+    """Does this document still exist? Used by the client to validate a restored session.
+
+    Returns {"exists": false} for a malformed id rather than erroring, so a stale
+    localStorage value can never 500 the client.
+    """
+    try:
+        exists = document_exists(document_id)
+    except Exception:
+        exists = False
+    return {"exists": exists}
+
+
+@app.delete("/documents/{document_id}")
+def delete_document_route(document_id: str) -> dict:
+    """Explicitly delete a document and its chunks (the UI 'Remove' action)."""
+    removed = delete_document(document_id)
+    if not removed:
+        raise HTTPException(status_code=404, detail="Document not found")
+    return {"deleted": document_id}
 
 
 @app.post("/chat")

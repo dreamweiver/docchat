@@ -20,6 +20,14 @@ web/ (Next.js 16 + React 19)  ──HTTP──▶  ai-service/ (FastAPI)  ──
 - **`web/`** — Next.js frontend: drag-drop upload and a streaming chat UI with citations.
 - **`PLAN.md`** — the three-phase roadmap (this is Phase 1: plain RAG).
 
+## Features
+
+- **RAG with citations** — answers are grounded in retrieved chunks and cite source pages; out-of-document questions are refused rather than hallucinated.
+- **Streaming responses** — answers stream token-by-token over SSE.
+- **Data retention** — the PDF file is never stored; extracted chunks/embeddings auto-expire **24 hours** after upload (lazy TTL sweep). The window is shown in the UI.
+- **Explicit clear** — a "Clear document" action (with confirmation) deletes a document and its data from the server on demand.
+- **Session resume** — document id + chat history are persisted client-side (localStorage), so an accidental tab close can be resumed (within the retention window) without re-uploading. No login required.
+
 ## Quick start
 
 ```bash
@@ -35,13 +43,31 @@ cd web && pnpm install && pnpm dev
 
 | Layer | Tech |
 |-------|------|
-| Frontend | Next.js 16, React 19, TypeScript, Tailwind 4, Vitest |
+| Frontend | Next.js 16, React 19, TypeScript, Tailwind 4, shadcn/ui (@base-ui), Vitest |
 | Backend | FastAPI, psycopg, pgvector, pypdf, ruff, pytest |
 | AI | Google Gemini (`gemini-embedding-2` @ 768 dims, `gemini-2.5-flash`) |
 | Data | Postgres + pgvector (Neon free tier) |
 
+## Development
+
+All changes land via a **feature branch → pull request**; `main` is protected and
+requires CI to pass. CI (`.github/workflows/ci.yml`) runs on every PR:
+
+| Job | Checks |
+|-----|--------|
+| `web` | Prettier, ESLint, `tsc`, Vitest |
+| `ai-service` | ruff, pytest |
+
+Run the same checks locally before opening a PR:
+
+```bash
+cd web && pnpm check            # lint + typecheck + test
+cd ai-service && uv run ruff check . && uv run pytest
+```
+
 ## Roadmap
 
-- **Phase 1 (done):** plain RAG — retrieve top-k chunks, answer with citations, refuse out-of-doc questions.
+- **Phase 1 (done):** plain RAG — retrieve top-k chunks, answer with citations, refuse out-of-doc questions. Plus retention, explicit clear, and session resume.
 - **Phase 2:** hybrid (keyword + vector) search, re-ranking, conversation memory, RAGAS evals.
 - **Phase 3:** agentic tool-use (function calling / MCP).
+- **Later:** multi-user accounts (Clerk) — document ownership + per-user library (as a feature/skill exercise, not a privacy mechanism).

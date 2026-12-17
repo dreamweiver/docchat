@@ -30,5 +30,9 @@ class Settings(BaseSettings):
     chunk_chars: int = 3500          # ~800-1000 tokens
     chunk_overlap_chars: int = 525   # ~15% overlap
 
+    # Retention — documents (and their chunks) are deleted this many hours after
+    # upload. Enforced lazily: each /ingest sweeps expired documents first.
+    retention_hours: int = 24
+
 
 settings = Settings()
