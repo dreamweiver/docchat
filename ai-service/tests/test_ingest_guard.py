@@ -21,7 +21,9 @@ class _ShortProvider:
 
 
 def test_ingest_raises_on_embedding_count_mismatch(monkeypatch, tmp_path):
-    # Pretend the PDF yields several non-empty pages → multiple chunks.
+    # Isolate the unit under test: stub out the lazy retention sweep (it would
+    # otherwise hit a real DB) and the PDF/provider so we exercise only the guard.
+    monkeypatch.setattr(ingest_mod, "sweep_expired", lambda: 0)
     monkeypatch.setattr(ingest_mod, "extract_pages", lambda _p: ["A" * 4000, "B" * 4000])
     monkeypatch.setattr(ingest_mod, "get_provider", lambda: _ShortProvider())
 

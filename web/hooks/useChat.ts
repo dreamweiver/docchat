@@ -1,7 +1,7 @@
 /**
- * Chat state + streaming orchestration. Owns the message list and consumes the
- * api `streamChat` generator, appending tokens to the in-flight assistant
- * message. Components read `messages` / `isStreaming` and call `send`.
+ * Chat streaming orchestration. Controlled: the message list is owned by the
+ * caller (so it can be persisted/restored); this hook only drives streaming —
+ * appending tokens and citations to the in-flight assistant message.
  */
 
 import { useCallback, useRef, useState } from 'react'
@@ -9,17 +9,20 @@ import { streamChat } from '@/lib/api'
 import type { ChatMessage } from '@/lib/types'
 
 let idCounter = 0
-const nextId = () => `m${++idCounter}`
+const nextId = () => `m${Date.now()}_${++idCounter}`
+
+interface UseChatArgs {
+  documentId: string | null
+  setMessages: React.Dispatch<React.SetStateAction<ChatMessage[]>>
+}
 
 interface UseChatResult {
-  messages: ChatMessage[]
   isStreaming: boolean
   error: string | null
   send: (question: string) => Promise<void>
 }
 
-export function useChat(documentId: string | null): UseChatResult {
-  const [messages, setMessages] = useState<ChatMessage[]>([])
+export function useChat({ documentId, setMessages }: UseChatArgs): UseChatResult {
   const [isStreaming, setIsStreaming] = useState(false)
   const [error, setError] = useState<string | null>(null)
   const abortRef = useRef<AbortController | null>(null)
@@ -56,10 +59,10 @@ export function useChat(documentId: string | null): UseChatResult {
         abortRef.current = null
       }
     },
-    [documentId, isStreaming],
+    [documentId, isStreaming, setMessages],
   )
 
-  return { messages, isStreaming, error, send }
+  return { isStreaming, error, send }
 }
 
 /** Immutably update the single message with the given id. */

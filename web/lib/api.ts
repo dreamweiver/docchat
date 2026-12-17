@@ -5,9 +5,18 @@
  */
 
 import { SSEParser } from '@/lib/sse'
-import type { ChatStreamEvent, IngestResult } from '@/lib/types'
+import type { AppConfig, ChatStreamEvent, IngestResult } from '@/lib/types'
 
 const API_BASE_URL = process.env.NEXT_PUBLIC_API_BASE_URL ?? 'http://127.0.0.1:8000'
+
+/** Fetch public, non-secret config (e.g. the retention window to display). */
+export async function fetchConfig(): Promise<AppConfig> {
+  const res = await fetch(`${API_BASE_URL}/config`)
+  if (!res.ok) {
+    throw new Error(`Config fetch failed (${res.status})`)
+  }
+  return (await res.json()) as AppConfig
+}
 
 /** Upload a PDF to /ingest and return the document id + chunk count. */
 export async function ingestPdf(file: File): Promise<IngestResult> {
@@ -19,6 +28,27 @@ export async function ingestPdf(file: File): Promise<IngestResult> {
     throw new Error(`Ingest failed (${res.status}): ${await safeText(res)}`)
   }
   return (await res.json()) as IngestResult
+}
+
+/** Delete a document and its chunks (the UI 'Remove' action). */
+export async function deleteDocument(documentId: string): Promise<void> {
+  const res = await fetch(`${API_BASE_URL}/documents/${documentId}`, { method: 'DELETE' })
+  // 404 means it's already gone — treat as success (idempotent delete).
+  if (!res.ok && res.status !== 404) {
+    throw new Error(`Delete failed (${res.status}): ${await safeText(res)}`)
+  }
+}
+
+/** Whether a document still exists server-side (validates a restored session). */
+export async function documentExists(documentId: string): Promise<boolean> {
+  try {
+    const res = await fetch(`${API_BASE_URL}/documents/${documentId}/exists`)
+    if (!res.ok) return false
+    const data = (await res.json()) as { exists: boolean }
+    return data.exists
+  } catch {
+    return false
+  }
 }
 
 /**

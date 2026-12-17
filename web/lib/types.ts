@@ -1,5 +1,10 @@
 /** Shared domain types for the DocChat web client. */
 
+/** Public, non-secret config served by the backend's /config endpoint. */
+export interface AppConfig {
+  retention_hours: number
+}
+
 /** Response from POST /ingest. */
 export interface IngestResult {
   document_id: string
@@ -23,6 +28,4 @@ export interface ChatMessage {
 
 /** Discriminated union of events parsed from the /chat SSE stream. */
 export type ChatStreamEvent =
-  | { type: 'citations'; citations: Citation[] }
-  | { type: 'token'; token: string }
-  | { type: 'done' }
+  { type: 'citations'; citations: Citation[] } | { type: 'token'; token: string } | { type: 'done' }

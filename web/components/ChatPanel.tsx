@@ -2,15 +2,19 @@
 
 import { useEffect, useRef, useState } from 'react'
 import { MessageBubble } from '@/components/MessageBubble'
+import { Button } from '@/components/ui/button'
 import { useChat } from '@/hooks/useChat'
+import type { ChatMessage } from '@/lib/types'
 
 interface ChatPanelProps {
   documentId: string
+  messages: ChatMessage[]
+  setMessages: React.Dispatch<React.SetStateAction<ChatMessage[]>>
 }
 
 /** The chat surface: message list + input. Owns no transport logic (see useChat). */
-export function ChatPanel({ documentId }: ChatPanelProps) {
-  const { messages, isStreaming, error, send } = useChat(documentId)
+export function ChatPanel({ documentId, messages, setMessages }: ChatPanelProps) {
+  const { isStreaming, error, send } = useChat({ documentId, setMessages })
   const [input, setInput] = useState('')
   const bottomRef = useRef<HTMLDivElement>(null)
 
@@ -29,16 +33,18 @@ export function ChatPanel({ documentId }: ChatPanelProps) {
     <div className="flex h-full flex-col">
       <div className="flex-1 space-y-3 overflow-y-auto p-4">
         {messages.length === 0 ? (
-          <p className="text-center text-sm text-gray-400">Ask a question about the document.</p>
+          <p className="text-muted-foreground text-center text-sm">
+            Ask a question about the document.
+          </p>
         ) : (
           messages.map((m) => <MessageBubble key={m.id} message={m} />)
         )}
         <div ref={bottomRef} />
       </div>
 
-      {error ? <p className="px-4 pb-2 text-sm text-red-600">{error}</p> : null}
+      {error ? <p className="text-destructive px-4 pb-2 text-sm">{error}</p> : null}
 
-      <div className="flex gap-2 border-t border-gray-200 p-3">
+      <div className="border-border flex gap-2 border-t p-3">
         <input
           type="text"
           value={input}
@@ -46,16 +52,11 @@ export function ChatPanel({ documentId }: ChatPanelProps) {
           onKeyDown={(e) => e.key === 'Enter' && handleSend()}
           placeholder="Ask about the document…"
           disabled={isStreaming}
-          className="flex-1 rounded-lg border border-gray-300 px-3 py-2 text-sm outline-none focus:border-emerald-500 disabled:bg-gray-50"
+          className="border-input bg-background focus:border-ring focus:ring-ring/50 disabled:bg-muted flex-1 rounded-lg border px-3 py-2 text-sm outline-none focus:ring-[3px]"
         />
-        <button
-          type="button"
-          onClick={handleSend}
-          disabled={isStreaming || !input.trim()}
-          className="rounded-lg bg-emerald-600 px-4 py-2 text-sm font-medium text-white transition hover:bg-emerald-700 disabled:opacity-50"
-        >
+        <Button onClick={handleSend} disabled={isStreaming || !input.trim()}>
           {isStreaming ? 'Thinking…' : 'Send'}
-        </button>
+        </Button>
       </div>
     </div>
   )

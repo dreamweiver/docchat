@@ -12,6 +12,7 @@ from pypdf import PdfReader
 
 from app.config import settings
 from app.db import get_conn
+from app.documents import sweep_expired
 from app.llm.provider import get_provider
 
 
@@ -77,6 +78,9 @@ def pages_len(pages: list[str]) -> int:
 
 def ingest_pdf(pdf_path: str, filename: str) -> dict:
     """Full ingest pipeline. Returns {document_id, num_chunks}."""
+    # Lazy retention: remove expired documents before adding a new one.
+    sweep_expired()
+
     pages = extract_pages(pdf_path)
     chunks = chunk_pages(pages)
     if not chunks:
