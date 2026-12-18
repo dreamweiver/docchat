@@ -92,6 +92,43 @@ every question).
 
 ---
 
+## Live ingestion trace
+
+Here is Phase A run against a throwaway 2-page handbook PDF, printing the real
+output of each stage (`extract_pages` → `chunk_pages` → `provider.embed`):
+
+```
+STEP 1  EXTRACT: 2 pages
+   page 1: 180 chars  | starts: "ACME Coffee Roasters — Employee Handbook  Section…"
+   page 2: 125 chars  | starts: "Section 2: Leave Policy  Employees receive 24 day…"
+
+STEP 2  CHUNK: 1 chunk(s)  (chunk_chars=3500, overlap=525)
+   chunk #0: 305 chars | pages p.1-2
+
+STEP 3  EMBED: 1 chunk(s) -> 1 vector(s), each 768 dims
+   chunk #0 vector, first 6 dims: [0.0137, -0.0198, 0.0294, -0.0546, -0.0014, 0.0057]
+
+STEP 4  STORE: INSERT rows into pgvector (documents + chunks table)
+```
+
+What to notice:
+
+- **Extraction is per page** — page numbers are preserved here so citations work
+  later.
+- **Chunking is size-based, not page-based** — the whole 305-char handbook fits
+  in one ~3500-char chunk, so that single chunk spans `p.1-2`. A larger document
+  would produce many chunks, each tagged with the page range it covers.
+- **Embedding turns text into geometry** — each chunk becomes a fixed-length
+  768-number vector. The numbers are not meaningful individually; what matters is
+  that chunks about similar topics end up close together in this 768-dimensional
+  space, which is what the query-time similarity search exploits.
+
+This small example also shows the Phase-1 chunking limitation in miniature: a
+whole document collapsing into one coarse `p.1-2` chunk is exactly what Phase 2's
+smaller/smarter chunking will refine.
+
+---
+
 ## The key insight (why this isn't just "ask ChatGPT")
 
 In **Phase B, step 2**, the LLM never sees your whole PDF. It only sees the 2–5
