@@ -19,6 +19,7 @@ web/ (Next.js 16 + React 19)  ──HTTP──▶  ai-service/ (FastAPI)  ──
   See [`ai-service/README.md`](ai-service/README.md).
 - **`web/`** — Next.js frontend: drag-drop upload and a streaming chat UI with citations.
 - **`PLAN.md`** — the three-phase roadmap (this is Phase 1: plain RAG).
+- **`docs/how-rag-works.md`** — a walkthrough of the RAG pipeline with a real trace. Start here to understand how it works.
 
 ## Features
 
@@ -41,22 +42,22 @@ cd web && pnpm install && pnpm dev
 
 ## Stack
 
-| Layer | Tech |
-|-------|------|
+| Layer    | Tech                                                                       |
+| -------- | -------------------------------------------------------------------------- |
 | Frontend | Next.js 16, React 19, TypeScript, Tailwind 4, shadcn/ui (@base-ui), Vitest |
-| Backend | FastAPI, psycopg, pgvector, pypdf, ruff, pytest |
-| AI | Google Gemini (`gemini-embedding-2` @ 768 dims, `gemini-2.5-flash`) |
-| Data | Postgres + pgvector (Neon free tier) |
+| Backend  | FastAPI, psycopg, pgvector, pypdf, ruff, pytest                            |
+| AI       | Google Gemini (`gemini-embedding-2` @ 768 dims, `gemini-2.5-flash`)        |
+| Data     | Postgres + pgvector (Neon free tier)                                       |
 
 ## Development
 
 All changes land via a **feature branch → pull request**; `main` is protected and
 requires CI to pass. CI (`.github/workflows/ci.yml`) runs on every PR:
 
-| Job | Checks |
-|-----|--------|
-| `web` | Prettier, ESLint, `tsc`, Vitest |
-| `ai-service` | ruff, pytest |
+| Job          | Checks                          |
+| ------------ | ------------------------------- |
+| `web`        | Prettier, ESLint, `tsc`, Vitest |
+| `ai-service` | ruff, pytest                    |
 
 Run the same checks locally before opening a PR:
 
