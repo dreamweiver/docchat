@@ -70,5 +70,8 @@ jobs:
       - name: Lint (ruff)
         run: uv run ruff check .
 
-      - name: Test (pytest)
+      - name: Test (pytest + 80% coverage gate)
+        # No DATABASE_URL is set on purpose: the suite is CI-safe (DB/network
+        # mocked). Coverage config and the --cov-fail-under=80 gate live in
+        # pyproject.toml so local and CI enforce the same threshold.
         run: uv run pytest -q

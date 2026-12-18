@@ -9,10 +9,31 @@ pipeline should import a vendor SDK directly.
 
 from __future__ import annotations
 
-from collections.abc import Iterator
-from typing import Protocol
+import time
+from collections.abc import Callable, Iterator
+from typing import Protocol, TypeVar
 
 from app.config import settings
+
+T = TypeVar("T")
+
+
+def _retry_on_rate_limit(fn: Callable[[], T], *, attempts: int = 5, base_delay: float = 2.0) -> T:
+    """Call `fn`, retrying on transient 429 rate-limit errors with backoff.
+
+    Free-tier Gemini caps requests/minute; eval runs and bursty ingestion can hit
+    it. We retry a bounded number of times with exponential backoff. Non-429
+    errors propagate immediately.
+    """
+    for attempt in range(attempts):
+        try:
+            return fn()
+        except Exception as e:  # noqa: BLE001 — inspect message for a 429 signal
+            is_rate_limit = "429" in str(e) or "RESOURCE_EXHAUSTED" in str(e)
+            if not is_rate_limit or attempt == attempts - 1:
+                raise
+            time.sleep(base_delay * (2**attempt))
+    raise RuntimeError("unreachable")
 
 
 class LLMProvider(Protocol):
@@ -22,6 +43,10 @@ class LLMProvider(Protocol):
 
     def complete_stream(self, system: str, user: str) -> Iterator[str]:
         """Yield answer text chunks (for SSE streaming)."""
+        ...
+
+    def complete(self, system: str, user: str) -> str:
+        """Return a single, complete (non-streamed) response. Used by the eval judges."""
         ...
 
 
@@ -50,12 +75,14 @@ class GeminiProvider:
         # Per-text calls guarantee one vector per input. Fine for free-tier volumes.
         vectors: list[list[float]] = []
         for text in texts:
-            resp = self._client.models.embed_content(
-                model=settings.gemini_embedding_model,
-                contents=text,
-                config=types.EmbedContentConfig(
-                    output_dimensionality=settings.embedding_dim,
-                ),
+            resp = _retry_on_rate_limit(
+                lambda text=text: self._client.models.embed_content(
+                    model=settings.gemini_embedding_model,
+                    contents=text,
+                    config=types.EmbedContentConfig(
+                        output_dimensionality=settings.embedding_dim,
+                    ),
+                )
             )
             vectors.append(list(resp.embeddings[0].values))
         return vectors
@@ -63,14 +90,34 @@ class GeminiProvider:
     def complete_stream(self, system: str, user: str) -> Iterator[str]:
         from google.genai import types
 
-        stream = self._client.models.generate_content_stream(
-            model=settings.gemini_chat_model,
-            contents=user,
-            config=types.GenerateContentConfig(system_instruction=system),
+        # A free-tier 429 is raised when the request is first sent — i.e. while
+        # opening/first-draining the stream, before any text reaches the client.
+        # We retry by draining the whole stream inside the retry helper; on a
+        # 429 the partial drain is discarded and the stream is reopened from
+        # scratch. Chunks are only yielded to the caller after a clean drain,
+        # so a retry never double-emits text. (Eval runs and bursty traffic
+        # hit the per-minute cap; a single interactive chat will not.)
+        def _drain() -> list[str]:
+            stream = self._client.models.generate_content_stream(
+                model=settings.gemini_chat_model,
+                contents=user,
+                config=types.GenerateContentConfig(system_instruction=system),
+            )
+            return [chunk.text for chunk in stream if getattr(chunk, "text", None)]
+
+        yield from _retry_on_rate_limit(_drain)
+
+    def complete(self, system: str, user: str) -> str:
+        from google.genai import types
+
+        resp = _retry_on_rate_limit(
+            lambda: self._client.models.generate_content(
+                model=settings.gemini_chat_model,
+                contents=user,
+                config=types.GenerateContentConfig(system_instruction=system),
+            )
         )
-        for chunk in stream:
-            if getattr(chunk, "text", None):
-                yield chunk.text
+        return resp.text or ""
 
 
 _provider: LLMProvider | None = None
