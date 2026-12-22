@@ -26,6 +26,11 @@ class _FakeProvider:
         yield "answer "
         yield "text"
 
+    def complete(self, system, user):
+        # Default rerank response: unparseable, so retrieve falls back to the
+        # fused order. Tests that exercise real reranking set their own provider.
+        return ""
+
 
 def test_answer_stream_builds_grounded_prompt_and_returns_passages(monkeypatch):
     passages = [Retrieved(content="Alpha", page_start=1, page_end=1, score=0.9)]
@@ -144,6 +149,7 @@ class _HybridCursor:
 
 def test_retrieve_hybrid_fuses_vector_and_keyword_arms(monkeypatch):
     monkeypatch.setattr(retrieve_mod.settings, "hybrid_search", True)
+    monkeypatch.setattr(retrieve_mod.settings, "rerank", False)  # test fusion order only
     monkeypatch.setattr(retrieve_mod.settings, "rrf_k", 1)
     fake = _FakeProvider()
     monkeypatch.setattr(retrieve_mod, "get_provider", lambda: fake)
@@ -181,6 +187,7 @@ def test_retrieve_hybrid_fuses_vector_and_keyword_arms(monkeypatch):
 
 def test_retrieve_hybrid_respects_k(monkeypatch):
     monkeypatch.setattr(retrieve_mod.settings, "hybrid_search", True)
+    monkeypatch.setattr(retrieve_mod.settings, "rerank", False)  # test fusion/k only
     fake = _FakeProvider()
     monkeypatch.setattr(retrieve_mod, "get_provider", lambda: fake)
 
@@ -206,3 +213,275 @@ def test_retrieve_hybrid_respects_k(monkeypatch):
 
     results = retrieve("doc-1", "q", k=2)
     assert len(results) == 2  # fused union is 4, truncated to k
+
+
+# ---------------------------------------------------------------------------
+# Re-ranking (Phase 2)
+# ---------------------------------------------------------------------------
+
+
+def _cand(cid, content=None):
+    from app.retrieve import _Candidate
+
+    return _Candidate(chunk_id=cid, content=content or cid, page_start=1, page_end=1)
+
+
+def test_parse_rerank_scores_happy_path():
+    from app.retrieve import _parse_rerank_scores
+
+    raw = '[{"index": 0, "score": 0.2}, {"index": 1, "score": 0.9}]'
+    assert _parse_rerank_scores(raw, 2) == [0.2, 0.9]
+
+
+def test_parse_rerank_scores_tolerates_code_fence_and_prose():
+    from app.retrieve import _parse_rerank_scores
+
+    raw = 'Here you go:\n```json\n[{"index": 1, "score": 1.0}]\n```'
+    # index 0 omitted -> defaults to 0.0; index 1 filled.
+    assert _parse_rerank_scores(raw, 2) == [0.0, 1.0]
+
+
+def test_parse_rerank_scores_returns_none_on_garbage():
+    from app.retrieve import _parse_rerank_scores
+
+    assert _parse_rerank_scores("not json at all", 3) is None
+    assert _parse_rerank_scores('{"not": "a list"}', 3) is None
+    assert _parse_rerank_scores("[1, 2, 3]", 3) is None  # no index/score dicts
+
+
+def test_parse_rerank_scores_skips_malformed_items():
+    from app.retrieve import _parse_rerank_scores
+
+    # Out-of-range index, non-int index, and non-numeric score are all skipped;
+    # the one valid item still yields a score vector (so not None).
+    raw = (
+        '[{"index": 9, "score": 1.0},'  # index out of range
+        ' {"index": "x", "score": 0.5},'  # non-int index
+        ' {"index": 0, "score": "nope"},'  # non-numeric score
+        ' {"index": 1, "score": 0.7}]'  # the only valid one
+    )
+    assert _parse_rerank_scores(raw, 2) == [0.0, 0.7]
+
+
+def test_rerank_single_candidate_skips_llm(monkeypatch):
+    from app import retrieve as rmod
+
+    class _NeverCalled:
+        def complete(self, system, user):
+            raise AssertionError("LLM should not be called for <=1 candidate")
+
+    monkeypatch.setattr(rmod, "get_provider", lambda: _NeverCalled())
+    cands = [_cand("only")]
+    assert rmod._rerank("q", cands) == cands
+
+
+def test_rerank_falls_back_when_response_unparseable(monkeypatch):
+    from app import retrieve as rmod
+
+    class _JunkProvider:
+        def complete(self, system, user):
+            return "I cannot score these."  # no JSON array -> None -> fallback
+
+    monkeypatch.setattr(rmod, "get_provider", lambda: _JunkProvider())
+    cands = [_cand("a"), _cand("b")]
+    assert [c.chunk_id for c in rmod._rerank("q", cands)] == ["a", "b"]
+
+
+def test_rerank_reorders_by_llm_score(monkeypatch):
+    from app import retrieve as rmod
+
+    class _ScoringProvider:
+        def complete(self, system, user):
+            # Rank the 2nd passage highest, then 0th, then 1st.
+            return '[{"index":0,"score":0.5},{"index":1,"score":0.1},{"index":2,"score":0.9}]'
+
+    monkeypatch.setattr(rmod, "get_provider", lambda: _ScoringProvider())
+    cands = [_cand("a"), _cand("b"), _cand("c")]
+    out = rmod._rerank("q", cands)
+    assert [c.chunk_id for c in out] == ["c", "a", "b"]
+
+
+def test_rerank_falls_back_to_input_order_on_llm_error(monkeypatch):
+    from app import retrieve as rmod
+
+    class _BoomProvider:
+        def complete(self, system, user):
+            raise RuntimeError("429 rate limited")
+
+    monkeypatch.setattr(rmod, "get_provider", lambda: _BoomProvider())
+    cands = [_cand("a"), _cand("b"), _cand("c")]
+    out = rmod._rerank("q", cands)
+    assert [c.chunk_id for c in out] == ["a", "b", "c"]  # unchanged
+
+
+def test_retrieve_applies_reranking_over_fused_candidates(monkeypatch):
+    monkeypatch.setattr(retrieve_mod.settings, "hybrid_search", True)
+    monkeypatch.setattr(retrieve_mod.settings, "rerank", True)
+
+    class _RerankProvider:
+        def embed(self, texts):
+            return [[0.1] * 768 for _ in texts]
+
+        def complete(self, system, user):
+            # Promote the keyword-only hit ("Gamma") to the top regardless of
+            # its fused rank, to prove reranking reorders the final result.
+            return (
+                '[{"index":0,"score":0.1},{"index":1,"score":0.2},'
+                '{"index":2,"score":0.99}]'
+            )
+
+    monkeypatch.setattr(retrieve_mod, "get_provider", lambda: _RerankProvider())
+
+    vector_rows = [("id-a", "Alpha", 1, 1), ("id-b", "Beta", 2, 2)]
+    keyword_rows = [("id-b", "Beta", 2, 2), ("id-c", "Gamma", 3, 3)]
+    cursor = _HybridCursor(vector_rows, keyword_rows)
+
+    class _Conn:
+        def cursor(self):
+            return cursor
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *a):
+            return False
+
+    @contextmanager
+    def fake_get_conn():
+        yield _Conn()
+
+    monkeypatch.setattr(retrieve_mod, "get_conn", fake_get_conn)
+
+    results = retrieve("doc-1", "gamma?", k=3)
+    # Reranker scored index 2 highest -> that candidate is now first.
+    assert results[0].content == "Gamma"
+    assert {r.content for r in results} == {"Alpha", "Beta", "Gamma"}
+
+
+def test_rerank_preserves_fused_order_on_ties():
+    # Equal scores must not reshuffle: stable sort keeps the input (fused) order.
+    from app import retrieve as rmod
+
+    class _TieProvider:
+        def complete(self, system, user):
+            return '[{"index":0,"score":0.5},{"index":1,"score":0.5},{"index":2,"score":0.5}]'
+
+    import app.retrieve as patched
+    original = patched.get_provider
+    patched.get_provider = lambda: _TieProvider()
+    try:
+        cands = [_cand("a"), _cand("b"), _cand("c")]
+        out = rmod._rerank("q", cands)
+    finally:
+        patched.get_provider = original
+    assert [c.chunk_id for c in out] == ["a", "b", "c"]
+
+
+def _hybrid_conn(vector_rows, keyword_rows):
+    """Build a fake connection/cursor pair for the two-arm hybrid query."""
+    cursor = _HybridCursor(vector_rows, keyword_rows)
+
+    class _Conn:
+        def cursor(self):
+            return cursor
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *a):
+            return False
+
+    @contextmanager
+    def fake_get_conn():
+        yield _Conn()
+
+    return fake_get_conn, cursor
+
+
+def test_retrieve_rerank_off_returns_fused_order_without_llm(monkeypatch):
+    # Functional contract: rerank=False bypasses the LLM entirely and returns
+    # the pure RRF-fused order.
+    monkeypatch.setattr(retrieve_mod.settings, "hybrid_search", True)
+    monkeypatch.setattr(retrieve_mod.settings, "rerank", False)
+
+    class _NoRerankProvider:
+        def embed(self, texts):
+            return [[0.1] * 768 for _ in texts]
+
+        def complete(self, system, user):
+            raise AssertionError("complete() must not be called when rerank is off")
+
+    monkeypatch.setattr(retrieve_mod, "get_provider", lambda: _NoRerankProvider())
+
+    vector_rows = [("id-a", "Alpha", 1, 1), ("id-b", "Beta", 2, 2)]
+    keyword_rows = [("id-b", "Beta", 2, 2), ("id-c", "Gamma", 3, 3)]
+    fake_get_conn, _ = _hybrid_conn(vector_rows, keyword_rows)
+    monkeypatch.setattr(retrieve_mod, "get_conn", fake_get_conn)
+
+    results = retrieve("doc-1", "q", k=3)
+    # Beta is in both arms -> fused #1; no reranking applied.
+    assert results[0].content == "Beta"
+    assert {r.content for r in results} == {"Alpha", "Beta", "Gamma"}
+
+
+def test_retrieve_rerank_only_scores_rerank_candidates(monkeypatch):
+    # Functional contract: only the top `rerank_candidates` fused hits are sent
+    # to the LLM, not the whole fused list (bounds cost on large candidate sets).
+    monkeypatch.setattr(retrieve_mod.settings, "hybrid_search", True)
+    monkeypatch.setattr(retrieve_mod.settings, "rerank", True)
+    monkeypatch.setattr(retrieve_mod.settings, "rerank_candidates", 2)
+
+    seen = {}
+
+    class _CountingProvider:
+        def embed(self, texts):
+            return [[0.1] * 768 for _ in texts]
+
+        def complete(self, system, user):
+            # Count how many "[i] " passage markers were included in the prompt.
+            import re as _re
+
+            seen["n_passages"] = len(_re.findall(r"\[\d+\]", user))
+            return '[{"index":0,"score":0.9},{"index":1,"score":0.1}]'
+
+    monkeypatch.setattr(retrieve_mod, "get_provider", lambda: _CountingProvider())
+
+    # Four distinct fused candidates, but rerank_candidates=2.
+    vector_rows = [("id-a", "A", 1, 1), ("id-b", "B", 2, 2), ("id-c", "C", 3, 3)]
+    keyword_rows = [("id-d", "D", 4, 4)]
+    fake_get_conn, _ = _hybrid_conn(vector_rows, keyword_rows)
+    monkeypatch.setattr(retrieve_mod, "get_conn", fake_get_conn)
+
+    retrieve("doc-1", "q", k=5)
+    assert seen["n_passages"] == 2  # only the top 2 candidates were scored
+
+
+def test_retrieve_rerank_caps_results_at_k(monkeypatch):
+    # Functional contract: even with a larger reranked pool, only k are returned.
+    monkeypatch.setattr(retrieve_mod.settings, "hybrid_search", True)
+    monkeypatch.setattr(retrieve_mod.settings, "rerank", True)
+    monkeypatch.setattr(retrieve_mod.settings, "rerank_candidates", 10)
+
+    class _RerankProvider:
+        def embed(self, texts):
+            return [[0.1] * 768 for _ in texts]
+
+        def complete(self, system, user):
+            return (
+                '[{"index":0,"score":0.1},{"index":1,"score":0.2},'
+                '{"index":2,"score":0.3},{"index":3,"score":0.4}]'
+            )
+
+    monkeypatch.setattr(retrieve_mod, "get_provider", lambda: _RerankProvider())
+
+    vector_rows = [("id-a", "A", 1, 1), ("id-b", "B", 2, 2), ("id-c", "C", 3, 3)]
+    keyword_rows = [("id-d", "D", 4, 4)]
+    fake_get_conn, _ = _hybrid_conn(vector_rows, keyword_rows)
+    monkeypatch.setattr(retrieve_mod, "get_conn", fake_get_conn)
+
+    results = retrieve("doc-1", "q", k=2)
+    assert len(results) == 2  # reranked pool is 4, capped to k
+    # Fused order of the 4 candidates is [A, D, B, C] (A & D tie on RRF, A first
+    # as it's seen in the vector arm). The reranker scores index 3 highest, then
+    # index 2 -> C then B.
+    assert [r.content for r in results] == ["C", "B"]

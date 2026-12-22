@@ -12,10 +12,20 @@ Two strategies, selected by ``settings.hybrid_search``:
 RRF is used for fusion because it combines by *rank position*, so the two arms'
 incomparable scores (cosine distance vs. ``ts_rank_cd``) never need
 normalization. See ``settings.rrf_k`` / ``fetch_k``.
+
+When ``settings.rerank`` is on, the top fused candidates then go through an
+LLM re-ranking pass: one ``complete()`` call scores each passage's relevance to
+the question and the list is reordered by that score before the top-k cut.
+Fusion maximizes recall (surface anything plausibly relevant); re-ranking adds
+precision (put the genuinely best passages first). Re-ranking is fail-safe — any
+LLM error or unparseable response falls back to the fused order, so it can only
+help, never break retrieval.
 """
 
 from __future__ import annotations
 
+import json
+import re
 from dataclasses import dataclass
 
 from pgvector import Vector
@@ -95,6 +105,78 @@ def reciprocal_rank_fusion(
     return [(seen[cid], score) for cid, score in ranked]
 
 
+_RERANK_SYSTEM = (
+    "You score how well each passage answers the user's question. "
+    "Return ONLY a JSON array of objects like "
+    '[{"index": 0, "score": 0.0}, ...], one per passage, where index is the '
+    "passage number shown and score is a float in [0, 1] (1 = directly and "
+    "fully answers the question, 0 = irrelevant). No prose, no code fences."
+)
+
+
+def _build_rerank_prompt(question: str, candidates: list[_Candidate]) -> str:
+    blocks = [f"[{i}] {c.content}" for i, c in enumerate(candidates)]
+    passages = "\n\n".join(blocks)
+    return f"Question: {question}\n\nPassages:\n{passages}"
+
+
+def _parse_rerank_scores(raw: str, n: int) -> list[float] | None:
+    """Parse the LLM's JSON score array into a dense score-per-candidate list.
+
+    Returns a list of length ``n`` (score for index i, default 0.0 if the model
+    omitted it), or ``None`` if the response can't be parsed as the expected
+    shape — the caller then falls back to the pre-rerank order. Tolerates code
+    fences / surrounding prose by extracting the first JSON array.
+    """
+    match = re.search(r"\[.*\]", raw, re.DOTALL)
+    if not match:
+        return None
+    try:
+        parsed = json.loads(match.group(0))
+    except (ValueError, TypeError):
+        return None
+    if not isinstance(parsed, list):
+        return None
+
+    scores = [0.0] * n
+    saw_valid = False
+    for item in parsed:
+        if not isinstance(item, dict) or "index" not in item or "score" not in item:
+            continue
+        idx = item["index"]
+        if not isinstance(idx, int) or not (0 <= idx < n):
+            continue
+        try:
+            scores[idx] = float(item["score"])
+            saw_valid = True
+        except (ValueError, TypeError):
+            continue
+    return scores if saw_valid else None
+
+
+def _rerank(question: str, candidates: list[_Candidate]) -> list[_Candidate]:
+    """Reorder candidates by LLM-judged relevance (stable on failure).
+
+    One LLM call scores all candidates; results are sorted by score descending.
+    If the LLM errors or returns an unparseable response, the input order is
+    returned unchanged so re-ranking can only help, never break retrieval.
+    """
+    if len(candidates) <= 1:
+        return candidates
+    provider = get_provider()
+    prompt = _build_rerank_prompt(question, candidates)
+    try:
+        raw = provider.complete(_RERANK_SYSTEM, prompt)
+    except Exception:  # noqa: BLE001 — never let reranking break retrieval
+        return candidates
+    scores = _parse_rerank_scores(raw, len(candidates))
+    if scores is None:
+        return candidates
+    # Stable sort by score desc; ties keep the pre-rerank (fused) order.
+    order = sorted(range(len(candidates)), key=lambda i: scores[i], reverse=True)
+    return [candidates[i] for i in order]
+
+
 def retrieve(document_id: str, question: str, k: int | None = None) -> list[Retrieved]:
     k = k or settings.top_k
     provider = get_provider()
@@ -123,6 +205,24 @@ def retrieve(document_id: str, question: str, k: int | None = None) -> list[Retr
         keyword_hits = _keyword_candidates(cur, question, document_id, fetch_k)
 
     fused = reciprocal_rank_fusion([vector_hits, keyword_hits], settings.rrf_k)
+    fused_candidates = [c for c, _ in fused]
+
+    if settings.rerank and len(fused_candidates) > 1:
+        # Re-rank the top fused candidates (recall set), then keep top_k.
+        pool = fused_candidates[: settings.rerank_candidates]
+        reranked = _rerank(question, pool)
+        # Score here is a descending rank proxy so the UI still sees an ordering;
+        # the real relevance ordering is the list order itself.
+        return [
+            Retrieved(
+                content=c.content,
+                page_start=c.page_start,
+                page_end=c.page_end,
+                score=float(len(reranked) - rank),
+            )
+            for rank, c in enumerate(reranked[:k])
+        ]
+
     return [
         Retrieved(
             content=c.content,
