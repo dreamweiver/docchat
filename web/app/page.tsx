@@ -2,6 +2,7 @@
 
 import { useState } from 'react'
 import { UploadDropzone } from '@/components/UploadDropzone'
+import { IndexingLoader } from '@/components/IndexingLoader'
 import { ChatPanel } from '@/components/ChatPanel'
 import { RetentionNotice } from '@/components/RetentionNotice'
 import { ConfirmDialog } from '@/components/ConfirmDialog'
@@ -37,10 +38,7 @@ export default function Home() {
         <p className="text-muted-foreground text-sm">Restoring your session…</p>
       ) : status !== 'ready' ? (
         <section className="space-y-3">
-          <UploadDropzone onFile={ingest} disabled={status === 'uploading'} />
-          {status === 'uploading' ? (
-            <p className="text-muted-foreground text-sm">Indexing document…</p>
-          ) : null}
+          {status === 'uploading' ? <IndexingLoader /> : <UploadDropzone onFile={ingest} />}
           {status === 'error' ? <p className="text-destructive text-sm">{error}</p> : null}
           <RetentionNotice retentionHours={config?.retention_hours ?? null} />
         </section>
