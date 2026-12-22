@@ -1,16 +1,20 @@
-# DocChat — ai-service (Phase 1)
+# DocChat — ai-service (Phase 2)
 
-FastAPI backend for DocChat: plain RAG over PDFs with citations. Uses **Gemini**
-(free tier) for embeddings + generation and **pgvector** for similarity search.
+FastAPI backend for DocChat: RAG over PDFs with citations. Uses **Gemini**
+(free tier) for embeddings + generation and **pgvector** + Postgres full-text
+search for hybrid retrieval.
 
 See [`../PLAN.md`](../PLAN.md) for the full three-phase plan and design rationale.
 
 ## How RAG works here (the 30-second version)
 
-1. **Ingest** — a PDF is split into overlapping text chunks; each chunk is turned into
-   a 768-dim vector (embedding) by Gemini and stored in Postgres with its page numbers.
-2. **Retrieve** — your question is embedded the same way, then we find the chunks whose
-   vectors are closest (cosine similarity) via pgvector.
+1. **Ingest** — a PDF is split into sentence-aware ~1200-char chunks; each chunk is turned
+   into a 768-dim vector (embedding) by Gemini and stored in Postgres with its page numbers
+   (and a generated `content_tsv` for keyword search).
+2. **Retrieve (hybrid + re-rank)** — your question is embedded and searched two ways: a
+   vector arm (pgvector cosine) and a keyword arm (Postgres full-text). Their ranked lists
+   are fused with Reciprocal Rank Fusion, then an LLM re-ranking pass reorders the top
+   candidates by relevance. Toggles: `HYBRID_SEARCH`, `RERANK`.
 3. **Generate** — those chunks go into the prompt as context; Gemini answers *only* from
    them and cites page numbers. Out-of-document questions get "I couldn't find that."
 
@@ -73,9 +77,9 @@ app/
   config.py        env-driven settings (model ids, dims, chunk sizes)
   db.py            pgvector connection
   ingest.py        PDF -> pages -> chunks -> embeddings -> DB
-  retrieve.py      embed query -> top-k cosine search
+  retrieve.py      hybrid search (vector + keyword) + RRF fusion + LLM re-rank
   chat.py          grounded prompt + stream
-  llm/provider.py  swappable embed()/complete_stream() — Gemini impl
-sql/schema.sql     documents + chunks tables, hnsw index
+  llm/provider.py  swappable embed()/complete_stream()/complete() — Gemini impl
+sql/schema.sql     documents + chunks tables, hnsw index + content_tsv GIN index
 tests/
 ```
