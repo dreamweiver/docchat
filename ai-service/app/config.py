@@ -26,9 +26,20 @@ class Settings(BaseSettings):
     # Retrieval
     top_k: int = 5
 
-    # Chunking (tokens approximated as ~4 chars; refined in Phase 2)
-    chunk_chars: int = 3500          # ~800-1000 tokens
-    chunk_overlap_chars: int = 525   # ~15% overlap
+    # Embedding concurrency. The embedding model returns a meaningless single
+    # vector when given a list (verified), so we must embed one text per call.
+    # Instead of batching we parallelize the per-text calls with a bounded pool;
+    # each call is ~0.5s of latency, so modest concurrency gives a large speedup
+    # on big PDFs while staying under the free-tier per-minute cap. Keep this
+    # low (free tier) — raise only if your quota allows.
+    embed_concurrency: int = 5
+
+    # Chunking (tokens approximated as ~4 chars).
+    # Phase 2: a sentence-aware recursive splitter replaced the blunt char-window.
+    # Smaller, boundary-aligned chunks give finer-grained, self-contained passages
+    # (better context_precision) and never cut mid-word/mid-sentence.
+    chunk_chars: int = 1200          # ~300 tokens — finer-grained than Phase 1's 3500
+    chunk_overlap_chars: int = 180   # ~15% overlap, carried back to a clean boundary
 
     # Retention — documents (and their chunks) are deleted this many hours after
     # upload. Enforced lazily: each /ingest sweeps expired documents first.

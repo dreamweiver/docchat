@@ -110,8 +110,8 @@ def test_complete_stream_happy_path_single_open(monkeypatch):
 
 
 class _FakeEmbedResp:
-    def __init__(self, dim):
-        vals = [0.0] * dim
+    def __init__(self, dim, marker=0.0):
+        vals = [marker] * dim
         self.embeddings = [type("E", (), {"values": vals})()]
 
 
@@ -120,9 +120,11 @@ class _FakeEmbedModels:
         self.dim = dim
         self.calls = 0
 
-    def embed_content(self, **_kwargs):
+    def embed_content(self, *, contents, **_kwargs):
         self.calls += 1
-        return _FakeEmbedResp(self.dim)
+        # Encode the input so tests can assert result ordering: use the length
+        # of the text as the vector's fill value.
+        return _FakeEmbedResp(self.dim, marker=float(len(contents)))
 
 
 def test_embed_returns_one_vector_per_text(monkeypatch):
@@ -137,6 +139,30 @@ def test_embed_returns_one_vector_per_text(monkeypatch):
     assert len(vectors) == 3  # one per input, not collapsed to 1
     assert all(len(v) == settings.embedding_dim for v in vectors)
     assert models.calls == 3  # one API call per text
+
+
+def test_embed_preserves_input_order_under_concurrency():
+    # Concurrency must not reorder results: vector i must belong to text i.
+    from app.config import settings
+
+    models = _FakeEmbedModels(settings.embedding_dim)
+    provider = _provider_with(models)
+
+    texts = ["x", "yy", "zzz", "wwww"]  # distinct lengths -> distinct markers
+    vectors = provider.embed(texts)
+
+    # Each vector's fill value equals its input text's length, in order.
+    assert [v[0] for v in vectors] == [1.0, 2.0, 3.0, 4.0]
+
+
+def test_embed_empty_list_makes_no_calls():
+    from app.config import settings
+
+    models = _FakeEmbedModels(settings.embedding_dim)
+    provider = _provider_with(models)
+
+    assert provider.embed([]) == []
+    assert models.calls == 0
 
 
 def test_get_provider_is_singleton(monkeypatch):

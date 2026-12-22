@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import time
 from collections.abc import Callable, Iterator
+from concurrent.futures import ThreadPoolExecutor
 from typing import Protocol, TypeVar
 
 from app.config import settings
@@ -71,12 +72,13 @@ class GeminiProvider:
 
         # TODO(Phase 2): cache embeddings so unchanged chunks are not re-embedded.
         # NOTE: embed one text per call. A single call with a list of N texts was
-        # observed to return only 1 embedding (not N), which silently dropped chunks.
-        # Per-text calls guarantee one vector per input. Fine for free-tier volumes.
-        vectors: list[list[float]] = []
-        for text in texts:
+        # verified to return only 1 (meaningless) vector, not N — it silently
+        # drops chunks. So batching is NOT possible with this model; instead we
+        # run the per-text calls concurrently (bounded pool) for a large speedup
+        # on big PDFs. Each call keeps its own rate-limit retry/backoff.
+        def embed_one(text: str) -> list[float]:
             resp = _retry_on_rate_limit(
-                lambda text=text: self._client.models.embed_content(
+                lambda: self._client.models.embed_content(
                     model=settings.gemini_embedding_model,
                     contents=text,
                     config=types.EmbedContentConfig(
@@ -84,8 +86,14 @@ class GeminiProvider:
                     ),
                 )
             )
-            vectors.append(list(resp.embeddings[0].values))
-        return vectors
+            return list(resp.embeddings[0].values)
+
+        if not texts:
+            return []
+        # Preserve input order: ThreadPoolExecutor.map yields results in order.
+        workers = max(1, min(settings.embed_concurrency, len(texts)))
+        with ThreadPoolExecutor(max_workers=workers) as pool:
+            return list(pool.map(embed_one, texts))
 
     def complete_stream(self, system: str, user: str) -> Iterator[str]:
         from google.genai import types
