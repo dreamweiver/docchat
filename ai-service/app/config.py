@@ -26,6 +26,21 @@ class Settings(BaseSettings):
     # Retrieval
     top_k: int = 5
 
+    # Hybrid search (Phase 2): combine a vector (semantic) arm and a keyword
+    # (Postgres full-text) arm, fusing their ranked lists with Reciprocal Rank
+    # Fusion. RRF needs no score normalization, so cosine and ts_rank scales
+    # never have to be made comparable. Set hybrid_search=False to fall back to
+    # pure vector retrieval.
+    hybrid_search: bool = True
+    # Candidates pulled from EACH arm before fusion (then fused down to top_k).
+    # Wider than top_k so a chunk the vector arm ranks low can still surface if
+    # the keyword arm ranks it high, and vice versa.
+    fetch_k: int = 20
+    # RRF constant: score = sum over arms of 1 / (rrf_k + rank). 60 is the value
+    # from the original RRF paper and the de-facto default; larger flattens the
+    # contribution of top ranks, smaller sharpens it.
+    rrf_k: int = 60
+
     # Embedding concurrency. The embedding model returns a meaningless single
     # vector when given a list (verified), so we must embed one text per call.
     # Instead of batching we parallelize the per-text calls with a bounded pool;

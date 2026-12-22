@@ -23,9 +23,21 @@ CREATE TABLE IF NOT EXISTS chunks (
   embedding   vector(768) NOT NULL
 );
 
+-- Phase 2 (hybrid search): full-text vector over the chunk text, kept in sync
+-- automatically by Postgres (STORED generated column). Paired with the vector
+-- embedding, this gives a keyword arm that complements semantic similarity.
+-- ADD COLUMN IF NOT EXISTS makes this safe to re-run on an existing table.
+ALTER TABLE chunks
+  ADD COLUMN IF NOT EXISTS content_tsv tsvector
+  GENERATED ALWAYS AS (to_tsvector('english', content)) STORED;
+
 -- Approximate-nearest-neighbour index (cosine distance)
 CREATE INDEX IF NOT EXISTS chunks_embedding_hnsw
   ON chunks USING hnsw (embedding vector_cosine_ops);
+
+-- Full-text search index for the keyword arm of hybrid retrieval
+CREATE INDEX IF NOT EXISTS chunks_content_tsv_gin
+  ON chunks USING gin (content_tsv);
 
 -- Speeds up per-document retrieval filters
 CREATE INDEX IF NOT EXISTS chunks_document_id_idx ON chunks (document_id);
