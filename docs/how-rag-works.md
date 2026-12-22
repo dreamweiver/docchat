@@ -35,8 +35,9 @@ every question).
    └─────────────────┘
             │
             ▼
-   ┌─────────────────┐   split into overlapping ~3500-char chunks
-   │ 2. CHUNK        │   → 2 chunks here (small doc), each tagged with page range
+   ┌─────────────────┐   sentence-aware splitter: ~1200-char chunks that break
+   │ 2. CHUNK        │   at paragraph/sentence boundaries, never mid-word, with
+   │   (Phase 2)     │   ~15% overlap — each tagged with the page range it covers
    └─────────────────┘
             │
             ▼
@@ -65,11 +66,14 @@ every question).
    └─────────────────┘
             │
             ▼
-   ┌─────────────────┐   pgvector finds the chunks whose vectors are CLOSEST
-   │ 2. RETRIEVE     │   (cosine similarity) — "which passages are most about
-   │   (vector       │    this question?"   Real result for this query:
-   │    search)      │       #1  score 0.658   p.1-3   "SEOUL 6-DAY … 9:00 AM…"
-   └─────────────────┘       #2  score 0.633   p.3-3   "nature day. Return…"
+   ┌─────────────────┐   HYBRID search runs TWO arms, then fuses them (RRF):
+   │ 2. RETRIEVE     │     • vector arm — pgvector cosine similarity (meaning)
+   │   (Phase 2:     │     • keyword arm — Postgres full-text search (exact terms
+   │    hybrid +     │       like names/IDs/acronyms the vector arm can miss)
+   │    re-rank)     │   Reciprocal Rank Fusion merges the two ranked lists, then
+   │                 │   an LLM re-ranking pass scores the top candidates for
+   │                 │   relevance and reorders them → sharpest few passages first
+   └─────────────────┘
             │
             ▼
    ┌─────────────────┐   build a prompt:
@@ -124,16 +128,47 @@ What to notice:
   space, which is what the query-time similarity search exploits.
 
 This small example also shows the Phase-1 chunking limitation in miniature: a
-whole document collapsing into one coarse `p.1-2` chunk is exactly what Phase 2's
-smaller/smarter chunking will refine.
+whole document collapsing into one coarse `p.1-2` chunk. Phase 2's
+sentence-aware `~1200`-char chunker splits a real document into many smaller,
+boundary-aligned chunks instead, so retrieval is finer-grained and citations are
+tighter.
+
+---
+
+## How retrieval got smarter in Phase 2
+
+Phase 1 retrieval (Phase B, step 2) was a single pgvector cosine search. That is
+great at _meaning_ but has two weaknesses: it can miss an **exact term** (a
+name, code, or acronym the embedding smooths over), and it returns whatever is
+nearest even if a better passage sits just outside the top-k. Phase 2 layers two
+techniques on top:
+
+1. **Hybrid search** — run the vector arm _and_ a keyword arm (Postgres
+   full-text search over a generated `content_tsv` column) in parallel, then
+   merge their ranked lists with **Reciprocal Rank Fusion (RRF)**. RRF combines
+   by _rank position_, so the two arms' incomparable scores (cosine distance vs.
+   `ts_rank_cd`) never need normalization. The keyword arm rescues exact-term
+   matches; the vector arm keeps semantic ones. This is _recall_ — cast a wide,
+   complementary net.
+
+2. **LLM re-ranking** — take the top fused candidates and ask the LLM (one
+   `complete()` call) to score each for relevance to the question, then reorder
+   by that score and keep the final top-k. This is _precision_ — put the
+   genuinely best passages first. The step is fail-safe: if the LLM errors or
+   returns something unparseable, retrieval falls back to the fused order, so
+   re-ranking can only help, never break the pipeline.
+
+Both are independently toggleable (`HYBRID_SEARCH`, `RERANK`) so you can A/B the
+difference. Trade-off worth knowing: re-ranking adds **one extra LLM call per
+question** (free-tier, rate-limit aware).
 
 ---
 
 ## The key insight (why this isn't just "ask ChatGPT")
 
-In **Phase B, step 2**, the LLM never sees your whole PDF. It only sees the 2–5
-chunks that are _semantically closest_ to your question. That single idea is what
-makes RAG valuable:
+In **Phase B, step 2**, the LLM never sees your whole PDF. It only sees the few
+chunks that survive hybrid retrieval and re-ranking as the most relevant to your
+question. That single idea is what makes RAG valuable:
 
 - **Scales** — a 500-page manual still sends only ~5 relevant chunks to the LLM,
   not the whole book (LLMs have a limited context window, and sending everything
@@ -151,20 +186,28 @@ makes RAG valuable:
 | Step                                           | File                                                                  |
 | ---------------------------------------------- | --------------------------------------------------------------------- |
 | Extract → chunk → embed → store (ingestion)    | [`ai-service/app/ingest.py`](../ai-service/app/ingest.py)             |
-| Embed query + pgvector similarity search       | [`ai-service/app/retrieve.py`](../ai-service/app/retrieve.py)         |
+| Hybrid retrieval (vector + keyword) + RRF + LLM re-rank | [`ai-service/app/retrieve.py`](../ai-service/app/retrieve.py) |
 | Build the grounded prompt + stream the answer  | [`ai-service/app/chat.py`](../ai-service/app/chat.py)                 |
-| The Gemini embed/generate calls (swappable)    | [`ai-service/app/llm/provider.py`](../ai-service/app/llm/provider.py) |
-| Vector schema (`chunks.embedding vector(768)`) | [`ai-service/sql/schema.sql`](../ai-service/sql/schema.sql)           |
+| The Gemini embed/generate/re-rank calls (swappable) | [`ai-service/app/llm/provider.py`](../ai-service/app/llm/provider.py) |
+| Schema: `chunks.embedding vector(768)` + `content_tsv` FTS | [`ai-service/sql/schema.sql`](../ai-service/sql/schema.sql) |
+| Retrieval knobs (`hybrid_search`, `rrf_k`, `rerank`, `fetch_k`) | [`ai-service/app/config.py`](../ai-service/app/config.py) |
 
 ---
 
-## A note on chunk size (what Phase 2 improves)
+## What Phase 2 changed (and what's next)
 
-In the real trace above, the 3-page itinerary became only **2 large chunks**, so
-a "day 2" question retrieves a chunk spanning the whole trip — the answer is
-correct, but the citation is coarse (`p. 1-2` rather than `p. 2`).
+The Phase-1 trace above shows a 3-page itinerary collapsing into **2 large
+chunks**, so a "day 2" question retrieved a chunk spanning the whole trip —
+correct, but with a coarse `p. 1-2` citation. Phase 2 addresses this on three
+fronts, all now shipped:
 
-This is a known limitation of Phase 1's simple fixed-size chunker. **Phase 2**
-addresses it with smaller/smarter chunking, hybrid (keyword + vector) search, and
-re-ranking — yielding sharper retrieval and tighter citations. See
+- **Sentence-aware chunking** — smaller (~1200-char), boundary-aligned chunks →
+  finer-grained passages and tighter citations.
+- **Hybrid search (vector + keyword, fused with RRF)** — exact-term recall on
+  top of semantic matching.
+- **LLM re-ranking** — a precision pass that reorders the fused candidates so
+  the best passages lead.
+
+Still ahead in Phase 2: **conversation memory** (so follow-up questions resolve
+against prior turns). Phase 3 turns DocChat into a tool-using agent. See
 [`../PLAN.md`](../PLAN.md).

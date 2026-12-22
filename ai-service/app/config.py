@@ -41,6 +41,18 @@ class Settings(BaseSettings):
     # contribution of top ranks, smaller sharpens it.
     rrf_k: int = 60
 
+    # Re-ranking (Phase 2): after fusion, ask the LLM to score the top fused
+    # candidates for relevance to the question and reorder by that score, then
+    # keep top_k. Fusion is recall-oriented (surface anything plausibly
+    # relevant); re-ranking is precision-oriented (put the genuinely best
+    # passages first). Set rerank=False to return the RRF order directly.
+    rerank: bool = True
+    # How many fused candidates to send to the re-ranker. Must be >= top_k;
+    # scoring more costs one extra token-bounded LLM call's worth of context but
+    # gives the re-ranker more to choose from. One call total, not one per chunk.
+    rerank_candidates: int = 10
+
+
     # Embedding concurrency. The embedding model returns a meaningless single
     # vector when given a list (verified), so we must embed one text per call.
     # Instead of batching we parallelize the per-text calls with a bounded pool;

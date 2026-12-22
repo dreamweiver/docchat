@@ -229,6 +229,9 @@ docchat/
 - **Phase 2:** hybrid (keyword + vector) search, re-ranking, chunking experiments,
   conversation memory, and a **RAGAS eval harness** (faithfulness / answer-relevance /
   retrieval hit-rate). The evals are the senior-level differentiator.
+  **Status (in progress):** ✅ eval harness + 80% coverage gate · ✅ sentence-aware
+  chunking + concurrent embedding · ✅ hybrid search (vector + keyword, fused with RRF)
+  · ✅ LLM re-ranking · ⬜ conversation memory (remaining).
 - **Phase 3:** turn it into an **agent** with tool-use (search docs, calculator, external
   API, clarifying questions) via function-calling / MCP.
 
@@ -242,10 +245,12 @@ Yes — Gemini on the free tier carries all three phases. Details so there are n
 
 ### Phase 2 — "make it good" (stays free)
 - **Hybrid search** = pgvector (vector) + Postgres full-text search (keyword), merged in SQL.
-  **No LLM involved. Free.**
+  **No LLM involved. Free.** ✅ Implemented: a generated `content_tsv` column + GIN index feed
+  a `websearch_to_tsquery` keyword arm, fused with the vector arm via Reciprocal Rank Fusion.
 - **Re-ranking** — either ask Gemini to score/reorder top chunks (a few more free requests),
   or run a cross-encoder reranker **locally for free** via `sentence-transformers`. Provider-
-  independent either way.
+  independent either way. ✅ Implemented via the Gemini scoring option (one `complete()` call
+  through the swappable provider; fail-safe fallback to fused order). Adds one LLM call/query.
 - **RAGAS evals** — ⚠️ the one provider-specific step. RAGAS calls *an LLM* to judge, and
   defaults to OpenAI. It supports **custom LLM + embedding wrappers**, so point it at Gemini
   explicitly (wrap the same `llm/provider.py`). Works on free tier; just run evals in small
