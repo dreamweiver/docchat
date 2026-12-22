@@ -15,7 +15,12 @@ describe('MessageBubble', () => {
   })
 
   it('shows streamed content (not the loader) once tokens arrive', () => {
-    const message: ChatMessage = { id: 'a1', role: 'assistant', content: 'Hello there', citations: [] }
+    const message: ChatMessage = {
+      id: 'a1',
+      role: 'assistant',
+      content: 'Hello there',
+      citations: [],
+    }
     render(<MessageBubble message={message} />)
 
     expect(screen.getByText('Hello there')).toBeInTheDocument()
