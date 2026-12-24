@@ -27,6 +27,8 @@ chat.
 
 from __future__ import annotations
 
+import ast
+import operator
 from collections.abc import Iterator
 
 from app.chat import SYSTEM_PROMPT, _build_user_prompt
@@ -55,16 +57,44 @@ SEARCH_DOCUMENT = ToolSpec(
     },
 )
 
+CALCULATOR = ToolSpec(
+    name="calculator",
+    description=(
+        "Evaluate a basic arithmetic expression and return the numeric result. "
+        "Use this for any calculation (sums, differences, products, division, "
+        "powers) over numbers you found in the document — do not do the arithmetic "
+        "in your head. Supports + - * / // % ** and parentheses only."
+    ),
+    parameters={
+        "type": "object",
+        "properties": {
+            "expression": {
+                "type": "string",
+                "description": 'A pure arithmetic expression, e.g. "15000 * 6" or "(3 + 4) / 2".',
+            }
+        },
+        "required": ["expression"],
+    },
+)
+
+# The tools offered to the model each turn. Add new tools here and in _dispatch_tool.
+TOOLS = [SEARCH_DOCUMENT, CALCULATOR]
+
 AGENT_SYSTEM_PROMPT = """You are DocChat, a careful assistant that answers \
 questions about an uploaded document.
 
-You have a `search_document` tool. Use it to gather evidence before answering —
-search as many times as needed (e.g. once per sub-question). When you have enough,
-write the final answer.
+You have tools:
+- `search_document` — find passages in the document. Search as many times as
+  needed (e.g. once per sub-question) to gather evidence.
+- `calculator` — evaluate arithmetic over numbers you found. Use it instead of
+  doing math yourself.
+
+When you have enough, write the final answer.
 
 Rules for the final answer:
-- Answer ONLY using information found via `search_document`. Do not use outside
-  knowledge.
+- Base your answer ONLY on information found via `search_document` (you may report
+  the result of a `calculator` call that operated on those numbers). Do not use
+  outside knowledge.
 - If the searches do not contain the answer, say "I couldn't find that in the \
 document." Do not guess.
 - Cite the page number(s) you used, e.g. "(p. 4)".
@@ -113,7 +143,7 @@ def run_agent(
     gathered: list[Retrieved] = []
 
     for _ in range(settings.max_agent_iterations):
-        turn = provider.complete_with_tools(AGENT_SYSTEM_PROMPT, messages, [SEARCH_DOCUMENT])
+        turn = provider.complete_with_tools(AGENT_SYSTEM_PROMPT, messages, TOOLS)
         if isinstance(turn, FinalText):
             break
         # ToolCallRequest: record the assistant turn, execute each call, feed results back.
@@ -145,4 +175,59 @@ def _dispatch_tool(call: ToolCall, document_id: str) -> tuple[str, list[Retrieve
         if not isinstance(query, str) or not query.strip():
             return "Invalid query.", []
         return _run_search(query, document_id)
+    if call.name == "calculator":
+        expression = call.args.get("expression")
+        if not isinstance(expression, str) or not expression.strip():
+            return "Invalid expression.", []
+        return _run_calculator(expression), []
     return f"Unknown tool: {call.name}", []
+
+
+# Operators allowed in a calculator expression. Anything else (names, calls,
+# attribute access, comparisons, ...) is rejected — so there is no code-execution
+# path. We parse with ast and walk the tree rather than ever calling eval().
+_BIN_OPS = {
+    ast.Add: operator.add,
+    ast.Sub: operator.sub,
+    ast.Mult: operator.mul,
+    ast.Div: operator.truediv,
+    ast.FloorDiv: operator.floordiv,
+    ast.Mod: operator.mod,
+    ast.Pow: operator.pow,
+}
+_UNARY_OPS = {ast.UAdd: operator.pos, ast.USub: operator.neg}
+
+
+def _eval_node(node: ast.AST) -> float:
+    """Recursively evaluate an arithmetic-only AST node, or raise ValueError."""
+    if isinstance(node, ast.Constant):
+        if isinstance(node.value, bool) or not isinstance(node.value, (int, float)):
+            raise ValueError("only numeric literals are allowed")
+        return node.value
+    if isinstance(node, ast.BinOp) and type(node.op) in _BIN_OPS:
+        return _BIN_OPS[type(node.op)](_eval_node(node.left), _eval_node(node.right))
+    if isinstance(node, ast.UnaryOp) and type(node.op) in _UNARY_OPS:
+        return _UNARY_OPS[type(node.op)](_eval_node(node.operand))
+    raise ValueError("unsupported expression")
+
+
+def _safe_eval(expression: str) -> float:
+    """Evaluate a pure arithmetic expression safely (no eval, no names/calls)."""
+    tree = ast.parse(expression, mode="eval")
+    return _eval_node(tree.body)
+
+
+def _run_calculator(expression: str) -> str:
+    """Execute the calculator tool: return the result, or a clear error string.
+
+    Fail-safe like the search tool — a malformed or disallowed expression returns
+    an error message the model can read and recover from, never an exception.
+    """
+    try:
+        result = _safe_eval(expression)
+    except (ValueError, SyntaxError, ZeroDivisionError, TypeError, OverflowError) as e:
+        return f"Could not evaluate {expression!r}: {e}"
+    # Render whole-number floats without a trailing ".0" for readability.
+    if isinstance(result, float) and result.is_integer():
+        result = int(result)
+    return str(result)

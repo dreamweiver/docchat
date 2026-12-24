@@ -9,8 +9,16 @@ or Postgres.
 
 from __future__ import annotations
 
+import pytest
+
 import app.agent as agent_mod
-from app.agent import _dedupe_passages, _dispatch_tool, run_agent
+from app.agent import (
+    _dedupe_passages,
+    _dispatch_tool,
+    _run_calculator,
+    _safe_eval,
+    run_agent,
+)
 from app.condense import Turn
 from app.llm.tools import FinalText, ToolCall, ToolCallRequest
 from app.retrieve import Retrieved
@@ -75,6 +83,100 @@ def test_dispatch_search_with_blank_query_is_rejected():
     text, passages = _dispatch_tool(ToolCall(name="search_document", args={"query": "  "}), "doc-1")
     assert passages == []
     assert "Invalid query" in text
+
+
+# --- calculator tool ---------------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    ("expr", "expected"),
+    [
+        ("2 + 3", "5"),
+        ("15000 * 6", "90000"),
+        ("(3 + 4) / 2", "3.5"),
+        ("10 // 3", "3"),
+        ("10 % 3", "1"),
+        ("2 ** 10", "1024"),
+        ("-5 + 2", "-3"),
+        ("7 / 2", "3.5"),
+        ("4 / 2", "2"),  # whole-number float renders without ".0"
+    ],
+)
+def test_calculator_arithmetic(expr, expected):
+    assert _run_calculator(expr) == expected
+
+
+@pytest.mark.parametrize(
+    "malicious",
+    [
+        "__import__('os').system('ls')",  # call + name
+        "os.getcwd()",                     # attribute + call
+        "x + 1",                           # bare name
+        "len([1,2])",                      # builtin call
+        "1 if True else 2",                # conditional expr
+        "[1, 2, 3]",                       # list literal
+        "1 == 1",                          # comparison
+        "lambda: 1",                       # lambda
+    ],
+)
+def test_calculator_rejects_non_arithmetic(malicious):
+    # Must never raise, never execute — returns a readable error for the model.
+    out = _run_calculator(malicious)
+    assert out.startswith("Could not evaluate")
+
+
+def test_calculator_rejects_boolean_literal():
+    # bool is a subclass of int — explicitly disallowed so True/False aren't math.
+    assert _run_calculator("True + 1").startswith("Could not evaluate")
+
+
+def test_calculator_handles_division_by_zero():
+    assert _run_calculator("1 / 0").startswith("Could not evaluate")
+
+
+def test_calculator_handles_syntax_error():
+    assert _run_calculator("2 +").startswith("Could not evaluate")
+
+
+def test_safe_eval_direct_returns_number():
+    # The pure evaluator (used internally) returns a numeric value.
+    assert _safe_eval("2 + 3 * 4") == 14
+
+
+def test_dispatch_calculator_runs_expression():
+    call = ToolCall(name="calculator", args={"expression": "15000*6"})
+    text, passages = _dispatch_tool(call, "d")
+    assert passages == []           # calculator yields no citations
+    assert text == "90000"
+
+
+def test_dispatch_calculator_blank_expression_rejected():
+    call = ToolCall(name="calculator", args={"expression": ""})
+    text, passages = _dispatch_tool(call, "d")
+    assert passages == []
+    assert "Invalid expression" in text
+
+
+def test_agent_searches_then_calculates(monkeypatch):
+    # The model searches, then calls the calculator over what it found.
+    provider = _ScriptedProvider(
+        [
+            _search("daily cost", "s1"),
+            ToolCallRequest(
+                calls=[ToolCall(name="calculator", args={"expression": "15000 * 6"}, id="c1")]
+            ),
+            FinalText(text="done"),
+        ]
+    )
+    passages = [Retrieved("Cable car 15000 KRW/day", 1, 1, 0.9)]
+    _patch(monkeypatch, provider, lambda doc, q: passages)
+
+    stream, citations = run_agent("doc-1", "total for 6 days?")
+    list(stream)
+
+    assert provider.tool_turn_calls == 3  # search + calc + final
+    # Only the search contributes citations; the calculator does not.
+    assert citations == passages
 
 
 # --- loop behaviour ----------------------------------------------------------
