@@ -6,6 +6,7 @@ from collections.abc import Iterator
 
 from app.condense import Turn, condense_question
 from app.config import settings
+from app.events import ChatEvent, CitationsEvent, DoneEvent, TokenEvent
 from app.llm.provider import get_provider
 from app.retrieve import Retrieved, retrieve
 
@@ -49,26 +50,17 @@ def _build_user_prompt(
 def answer_stream(
     document_id: str, question: str, history: list[Turn] | None = None
 ) -> tuple[Iterator[str], list[Retrieved]]:
-    """Return (token iterator, citations). Caller streams the tokens via SSE.
+    """Phase-2 pipeline: return (token iterator, citations).
 
-    When ``settings.agentic`` is on, delegate to the Phase-3 tool-use agent loop;
-    any error there falls back to the Phase-2 pipeline below, so the agent can
-    only add capability, never break chat.
+    When conversation memory is on and ``history`` is provided, the follow-up is
+    first condensed into a standalone query so retrieval searches the real intent;
+    recent turns are also passed into the generation prompt so the model can
+    resolve references. History never relaxes the "answer only from the retrieved
+    context" rule (see SYSTEM_PROMPT).
 
-    Phase-2 path: when conversation memory is on and ``history`` is provided, the
-    follow-up is first condensed into a standalone query so retrieval searches the
-    real intent; recent turns are also passed into the generation prompt so the
-    model can resolve references. History never relaxes the "answer only from the
-    retrieved context" rule (see SYSTEM_PROMPT).
+    This is the fixed, non-agentic path. ``answer_events`` wraps it (and chooses
+    the agent when ``settings.agentic`` is on).
     """
-    if settings.agentic:
-        try:
-            from app.agent import run_agent
-
-            return run_agent(document_id, question, history)
-        except Exception:  # noqa: BLE001 — never let the agent loop break chat
-            pass  # fall through to the proven Phase-2 pipeline
-
     recent = (history or [])[-settings.history_turns :] if settings.conversation_memory else []
     search_query = condense_question(recent, question)
     passages = retrieve(document_id, search_query)
@@ -76,3 +68,36 @@ def answer_stream(
     provider = get_provider()
     stream = provider.complete_stream(SYSTEM_PROMPT, user_prompt)
     return stream, passages
+
+
+def answer_events(
+    document_id: str, question: str, history: list[Turn] | None = None
+) -> Iterator[ChatEvent]:
+    """Unified chat-event stream consumed by the /chat SSE route.
+
+    When ``settings.agentic`` is on, delegate to the Phase-3 agent loop (which
+    interleaves StepEvents as its tools run); any error there falls back to the
+    Phase-2 pipeline, so the agent can only add capability, never break chat.
+    Otherwise run the fixed pipeline: one CitationsEvent, then the answer tokens.
+    """
+    if settings.agentic:
+        agent_events = None
+        try:
+            from app.agent import run_agent_events
+
+            # Materialize the loop up to (and including) citations BEFORE yielding
+            # anything, so a loop failure falls back cleanly to the pipeline. The
+            # final token stream stays lazy. run_agent_events returns an iterator
+            # whose steps+citations are produced eagerly; see its docstring.
+            agent_events = run_agent_events(document_id, question, history)
+        except Exception:  # noqa: BLE001 — never let agent setup break chat
+            agent_events = None
+        if agent_events is not None:
+            yield from agent_events
+            return
+
+    stream, passages = answer_stream(document_id, question, history)
+    yield CitationsEvent(citations=passages)
+    for token in stream:
+        yield TokenEvent(text=token)
+    yield DoneEvent()

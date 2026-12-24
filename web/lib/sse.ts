@@ -10,7 +10,7 @@
  *   \n
  */
 
-import type { ChatStreamEvent, Citation } from '@/lib/types'
+import type { AgentStep, ChatStreamEvent, Citation } from '@/lib/types'
 
 /** Parse one complete SSE frame (its lines) into a typed event, or null if unknown. */
 export function parseFrame(frame: string): ChatStreamEvent | null {
@@ -28,6 +28,8 @@ export function parseFrame(frame: string): ChatStreamEvent | null {
   const data = dataLines.join('\n')
 
   switch (eventName) {
+    case 'step':
+      return { type: 'step', step: JSON.parse(data) as AgentStep }
     case 'citations':
       return { type: 'citations', citations: JSON.parse(data) as Citation[] }
     case 'token':

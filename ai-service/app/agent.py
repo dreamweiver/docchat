@@ -31,9 +31,9 @@ import ast
 import operator
 from collections.abc import Iterator
 
-from app.chat import SYSTEM_PROMPT, _build_user_prompt
 from app.condense import Turn
 from app.config import settings
+from app.events import ChatEvent, CitationsEvent, DoneEvent, StepEvent, TokenEvent
 from app.llm.provider import get_provider
 from app.llm.tools import FinalText, Message, ToolCall, ToolSpec
 from app.retrieve import Retrieved, retrieve
@@ -80,6 +80,25 @@ CALCULATOR = ToolSpec(
 # The tools offered to the model each turn. Add new tools here and in _dispatch_tool.
 TOOLS = [SEARCH_DOCUMENT, CALCULATOR]
 
+# Final-answer prompt. Unlike the Phase-2 SYSTEM_PROMPT (which grounds strictly on
+# retrieved passages), the agent's answer may also report results computed by its
+# tools (e.g. a calculator total) as long as the underlying facts came from the
+# document. It must still cite pages for document facts and refuse when the facts
+# themselves are absent — a derived number (4 adults x the document's per-adult
+# price) is answerable; an invented base fact is not.
+FINAL_ANSWER_SYSTEM = """You are DocChat. Write the final answer to the user's \
+question using the evidence gathered below.
+
+Rules:
+- Base every fact on the search results (the document). You MAY report and combine \
+numbers that tool results (e.g. a calculator) computed FROM those document facts.
+- Cite the document page number(s) for facts you use, e.g. "(p. 4)".
+- If the document does not contain the facts needed, say "I couldn't find that in \
+the document." Do not invent facts. But do not refuse a question merely because a \
+total was computed by a tool — report the computed result and cite the source \
+numbers' page(s).
+"""
+
 AGENT_SYSTEM_PROMPT = """You are DocChat, a careful assistant that answers \
 questions about an uploaded document.
 
@@ -124,23 +143,72 @@ def _run_search(query: str, document_id: str) -> tuple[str, list[Retrieved]]:
     return "\n\n".join(blocks), passages
 
 
+def _build_agent_answer_prompt(
+    question: str,
+    passages: list[Retrieved],
+    tool_notes: list[str],
+    history: list[Turn],
+) -> str:
+    """Compose the final-answer prompt from ALL gathered evidence.
+
+    Includes the retrieved passages (as the document context, with page labels)
+    and any tool results (e.g. a calculator's output) so the model can report
+    derived figures. Reusing only the passages would discard the calculator
+    result and wrongly refuse computed answers.
+    """
+    from app.chat import _format_history, _format_pages
+
+    sections: list[str] = []
+    if history:
+        sections.append(f"Chat history:\n{_format_history(history)}")
+
+    if passages:
+        blocks = [
+            f"[Passage {i} | {_format_pages(p)}]\n{p.content}" for i, p in enumerate(passages, 1)
+        ]
+        sections.append("Document search results:\n" + "\n\n".join(blocks))
+    else:
+        sections.append("Document search results: (none found)")
+
+    if tool_notes:
+        sections.append("Tool results:\n" + "\n".join(f"- {n}" for n in tool_notes))
+
+    sections.append(f"Question: {question}")
+    return "\n\n".join(sections)
+
+
 def _history_messages(history: list[Turn]) -> list[Message]:
     return [Message(role=t.role, content=t.content) for t in history]
 
 
-def run_agent(
-    document_id: str, question: str, history: list[Turn] | None = None
-) -> tuple[Iterator[str], list[Retrieved]]:
-    """Run the tool-use loop, then stream a grounded final answer.
+def _step_summary(call: ToolCall, result_text: str) -> str:
+    """A short human-readable label for a tool call, shown live in the UI."""
+    if call.name == "search_document":
+        return f"Searching: {call.args.get('query', '')}"
+    if call.name == "calculator":
+        return f"Calculating: {call.args.get('expression', '')} = {result_text}"
+    return f"Running {call.name}"
 
-    Returns ``(token iterator, citations)`` — the same contract as
-    ``chat.answer_stream`` — so the SSE route is unchanged.
+
+def run_agent_events(
+    document_id: str, question: str, history: list[Turn] | None = None
+) -> Iterator[ChatEvent]:
+    """Run the tool-use loop and yield a unified chat-event stream.
+
+    The tool loop runs **eagerly** when this function is called — so any failure
+    surfaces to the caller (``chat.answer_events``) before a single event is
+    yielded, letting it fall back to the Phase-2 pipeline without a half-sent
+    stream. Only the final answer's token streaming is lazy. The returned
+    iterator yields: each tool ``StepEvent`` (in call order), one
+    ``CitationsEvent``, the answer ``TokenEvent``s, then ``DoneEvent``.
     """
     provider = get_provider()
     recent = (history or [])[-settings.history_turns :] if settings.conversation_memory else []
 
     messages: list[Message] = [*_history_messages(recent), Message(role="user", content=question)]
     gathered: list[Retrieved] = []
+    steps: list[StepEvent] = []
+    tool_notes: list[str] = []  # non-search tool outputs (e.g. calculations) for the final prompt
 
     for _ in range(settings.max_agent_iterations):
         turn = provider.complete_with_tools(AGENT_SYSTEM_PROMPT, messages, TOOLS)
@@ -151,6 +219,11 @@ def run_agent(
         for call in turn.calls:
             result_text, passages = _dispatch_tool(call, document_id)
             gathered.extend(passages)
+            if call.name != "search_document":
+                # Capture tool outputs (e.g. the calculator's result) so the final
+                # answer can report them — searches contribute passages instead.
+                tool_notes.append(_step_summary(call, result_text))
+            steps.append(StepEvent(tool=call.name, summary=_step_summary(call, result_text)))
             messages.append(
                 Message(
                     role="tool",
@@ -161,11 +234,20 @@ def run_agent(
             )
 
     citations = _dedupe_passages(gathered)
-    # Stream the final answer over the gathered passages, reusing the Phase-2
-    # grounded prompt so citations/refusal behave identically.
-    user_prompt = _build_user_prompt(question, citations, recent)
-    stream = provider.complete_stream(SYSTEM_PROMPT, user_prompt)
-    return stream, citations
+    # Build the final answer over ALL gathered evidence — the retrieved passages
+    # AND any tool results (e.g. calculations). Reusing only the passages would
+    # discard the calculator's output and wrongly refuse derived figures.
+    user_prompt = _build_agent_answer_prompt(question, citations, tool_notes, recent)
+    token_stream = provider.complete_stream(FINAL_ANSWER_SYSTEM, user_prompt)
+
+    def _emit() -> Iterator[ChatEvent]:
+        yield from steps
+        yield CitationsEvent(citations=citations)
+        for token in token_stream:
+            yield TokenEvent(text=token)
+        yield DoneEvent()
+
+    return _emit()
 
 
 def _dispatch_tool(call: ToolCall, document_id: str) -> tuple[str, list[Retrieved]]:

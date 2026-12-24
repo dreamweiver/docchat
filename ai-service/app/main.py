@@ -12,10 +12,11 @@ from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import RedirectResponse, StreamingResponse
 from pydantic import BaseModel
 
-from app.chat import answer_stream
+from app.chat import answer_events
 from app.condense import Turn
 from app.config import settings
 from app.documents import delete_document, document_exists
+from app.events import CitationsEvent, DoneEvent, StepEvent, TokenEvent
 from app.ingest import ingest_pdf
 
 app = FastAPI(title="DocChat AI Service", version="0.1.0")
@@ -99,18 +100,23 @@ def delete_document_route(document_id: str) -> dict:
 @app.post("/chat")
 def chat(req: ChatRequest) -> StreamingResponse:
     history = [Turn(role=t.role, content=t.content) for t in (req.history or [])]
-    stream, passages = answer_stream(req.document_id, req.question, history)
+    events = answer_events(req.document_id, req.question, history)
 
     def event_gen():
-        # First event: citations, so the UI can render sources immediately.
-        citations = [
-            {"page_start": p.page_start, "page_end": p.page_end, "score": round(p.score, 4)}
-            for p in passages
-        ]
-        yield f"event: citations\ndata: {json.dumps(citations)}\n\n"
-        # Then stream answer tokens.
-        for token in stream:
-            yield f"event: token\ndata: {json.dumps(token)}\n\n"
-        yield "event: done\ndata: {}\n\n"
+        for ev in events:
+            if isinstance(ev, StepEvent):
+                # Agent progress (search/calculate), surfaced live before the answer.
+                payload = {"tool": ev.tool, "summary": ev.summary}
+                yield f"event: step\ndata: {json.dumps(payload)}\n\n"
+            elif isinstance(ev, CitationsEvent):
+                citations = [
+                    {"page_start": p.page_start, "page_end": p.page_end, "score": round(p.score, 4)}
+                    for p in ev.citations
+                ]
+                yield f"event: citations\ndata: {json.dumps(citations)}\n\n"
+            elif isinstance(ev, TokenEvent):
+                yield f"event: token\ndata: {json.dumps(ev.text)}\n\n"
+            elif isinstance(ev, DoneEvent):
+                yield "event: done\ndata: {}\n\n"
 
     return StreamingResponse(event_gen(), media_type="text/event-stream")
