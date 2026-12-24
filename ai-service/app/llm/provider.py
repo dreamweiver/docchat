@@ -15,6 +15,14 @@ from concurrent.futures import ThreadPoolExecutor
 from typing import Protocol, TypeVar
 
 from app.config import settings
+from app.llm.tools import (
+    FinalText,
+    Message,
+    ToolCall,
+    ToolCallRequest,
+    ToolSpec,
+    ToolTurn,
+)
 
 T = TypeVar("T")
 
@@ -48,6 +56,19 @@ class LLMProvider(Protocol):
 
     def complete(self, system: str, user: str) -> str:
         """Return a single, complete (non-streamed) response. Used by the eval judges."""
+        ...
+
+    def complete_with_tools(
+        self, system: str, messages: list[Message], tools: list[ToolSpec]
+    ) -> ToolTurn:
+        """Run one tool-aware turn.
+
+        Given the system instruction, the conversation so far, and the tools the
+        model may call, return either a ``ToolCallRequest`` (the model wants to
+        call one or more tools) or a ``FinalText`` (it produced a final answer).
+        The agent loop executes any requested calls, appends their results as
+        ``role="tool"`` messages, and calls again until it gets a ``FinalText``.
+        """
         ...
 
 
@@ -126,6 +147,79 @@ class GeminiProvider:
             )
         )
         return resp.text or ""
+
+    def _to_contents(self, messages: list[Message]) -> list:
+        """Map neutral Messages to Gemini Content turns (vendor shape stays here)."""
+        from google.genai import types
+
+        contents = []
+        for m in messages:
+            if m.role == "tool":
+                # A tool's output goes back as a function_response part. Gemini
+                # expects the payload under a "result" key.
+                contents.append(
+                    types.Content(
+                        role="tool",
+                        parts=[
+                            types.Part.from_function_response(
+                                name=m.name or "", response={"result": m.content}
+                            )
+                        ],
+                    )
+                )
+                continue
+            parts = []
+            if m.content:
+                parts.append(types.Part.from_text(text=m.content))
+            for call in m.tool_calls:
+                parts.append(
+                    types.Part.from_function_call(name=call.name, args=call.args)
+                )
+            # Gemini uses "model" for assistant turns; "user" otherwise.
+            role = "model" if m.role == "assistant" else "user"
+            contents.append(types.Content(role=role, parts=parts))
+        return contents
+
+    def _to_gemini_tools(self, tools: list[ToolSpec]) -> list:
+        from google.genai import types
+
+        declarations = [
+            types.FunctionDeclaration(
+                name=t.name,
+                description=t.description,
+                parameters_json_schema=t.parameters,
+            )
+            for t in tools
+        ]
+        return [types.Tool(function_declarations=declarations)]
+
+    def complete_with_tools(
+        self, system: str, messages: list[Message], tools: list[ToolSpec]
+    ) -> ToolTurn:
+        from google.genai import types
+
+        contents = self._to_contents(messages)
+        config = types.GenerateContentConfig(
+            system_instruction=system,
+            tools=self._to_gemini_tools(tools),
+        )
+        resp = _retry_on_rate_limit(
+            lambda: self._client.models.generate_content(
+                model=settings.gemini_chat_model,
+                contents=contents,
+                config=config,
+            )
+        )
+        # If the model asked for tools, return them; otherwise it's a final answer.
+        fcalls = getattr(resp, "function_calls", None) or []
+        if fcalls:
+            return ToolCallRequest(
+                calls=[
+                    ToolCall(name=fc.name, args=dict(fc.args or {}), id=getattr(fc, "id", None))
+                    for fc in fcalls
+                ]
+            )
+        return FinalText(text=resp.text or "")
 
 
 _provider: LLMProvider | None = None

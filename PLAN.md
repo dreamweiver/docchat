@@ -229,12 +229,15 @@ docchat/
 - **Phase 2:** hybrid (keyword + vector) search, re-ranking, chunking experiments,
   conversation memory, and a **RAGAS eval harness** (faithfulness / answer-relevance /
   retrieval hit-rate). The evals are the senior-level differentiator.
-  **Status (in progress):** ✅ eval harness + 80% coverage gate · ✅ sentence-aware
+  **Status (done):** ✅ eval harness + 80% coverage gate · ✅ sentence-aware
   chunking + concurrent embedding · ✅ hybrid search (vector + keyword, fused with RRF)
   · ✅ LLM re-ranking · ✅ conversation memory (follow-up condensing + history-aware
   answers; client-sent history, server stateless).
-- **Phase 3:** turn it into an **agent** with tool-use (search docs, calculator, external
-  API, clarifying questions) via function-calling / MCP.
+- **Phase 3 (in progress):** turn it into an **agent** with tool-use (search docs, calculator, external
+  API, clarifying questions) via function-calling / MCP. **Built on native Gemini
+  function-calling.** Rolling out in steps: provider tool-calling primitive (done),
+  then an agent loop + `search_document` tool, a calculator tool, UI step streaming,
+  an optional clarifying-question tool, and extended evals.
 
 > Do not pull Phase 2/3 work into Phase 1. Shipping the simple version first is the point.
 
