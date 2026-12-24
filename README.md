@@ -95,6 +95,6 @@ cd ai-service && uv run ruff check . && uv run pytest
 ## Roadmap
 
 - **Phase 1 (done):** plain RAG — retrieve top-k chunks, answer with citations, refuse out-of-doc questions. Plus retention, explicit clear, and session resume.
-- **Phase 2 (in progress):** ✅ sentence-aware chunking · ✅ hybrid (keyword + vector) search with RRF fusion · ✅ LLM re-ranking · ✅ RAGAS eval harness · ✅ conversation memory (follow-up condensing + history-aware answers).
-- **Phase 3:** agentic tool-use (function calling / MCP).
+- **Phase 2 (done):** ✅ sentence-aware chunking · ✅ hybrid (keyword + vector) search with RRF fusion · ✅ LLM re-ranking · ✅ RAGAS eval harness · ✅ conversation memory (follow-up condensing + history-aware answers).
+- **Phase 3 (in progress):** agentic tool-use — the model picks tools (search the document, calculator, …) in a loop via Gemini native function calling, instead of a single fixed retrieve→generate pass.
 - **Later:** multi-user accounts (Clerk) — document ownership + per-user library (as a feature/skill exercise, not a privacy mechanism).
