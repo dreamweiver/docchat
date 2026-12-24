@@ -51,7 +51,9 @@ DocChat is a RAG pipeline in two phases. [`docs/how-rag-works.md`](docs/how-rag-
 
 The server stores no conversation state — the client sends recent turns per request (it already persists them for session resume), keeping the "nothing stored server-side" property.
 
-Each retrieval stage is independently toggleable for A/B comparison — `HYBRID_SEARCH`, `RERANK`, `CONVERSATION_MEMORY` — along with knobs `top_k`, `fetch_k`, `rrf_k`, `rerank_candidates`, `history_turns` in [`config.py`](ai-service/app/config.py). All model access goes through a swappable provider interface ([`llm/provider.py`](ai-service/app/llm/provider.py)), so switching providers (or pointing just the re-ranker/eval-judge elsewhere) is a one-file change.
+**Agentic mode** (Phase 3, opt-in via `AGENTIC` — [`agent.py`](ai-service/app/agent.py)): instead of the single fixed pass above, the model runs a **tool-use loop** — it's given a `search_document` tool (a wrapper over the hybrid retrieval) and decides when and how often to call it, so a multi-part question can trigger several refined searches before the answer. A `max_agent_iterations` cap bounds LLM calls on the free tier. The final answer is still streamed over the gathered passages with the same grounding/citation rules. **Fail-safe:** any loop error falls back to the fixed Phase-2 pipeline, and it's off by default so the two can be A/B compared.
+
+Each retrieval stage is independently toggleable for A/B comparison — `HYBRID_SEARCH`, `RERANK`, `CONVERSATION_MEMORY`, `AGENTIC` — along with knobs `top_k`, `fetch_k`, `rrf_k`, `rerank_candidates`, `history_turns`, `max_agent_iterations` in [`config.py`](ai-service/app/config.py). All model access goes through a swappable provider interface ([`llm/provider.py`](ai-service/app/llm/provider.py)), so switching providers (or pointing just the re-ranker/eval-judge elsewhere) is a one-file change.
 
 Design constraint across all phases: **zero spend** — Gemini free tier (768-dim embeddings + Flash-class generation) and pgvector on a Neon/Supabase free-tier Postgres.
 
