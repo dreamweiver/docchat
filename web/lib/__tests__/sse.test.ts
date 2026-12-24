@@ -19,6 +19,14 @@ describe('parseFrame', () => {
     expect(parseFrame('event: done\ndata: {}')).toEqual({ type: 'done' })
   })
 
+  it('parses an agent step frame', () => {
+    const frame = 'event: step\ndata: {"tool":"search_document","summary":"Searching: cost"}'
+    expect(parseFrame(frame)).toEqual({
+      type: 'step',
+      step: { tool: 'search_document', summary: 'Searching: cost' },
+    })
+  })
+
   it('returns null for an unknown event', () => {
     expect(parseFrame('event: mystery\ndata: {}')).toBeNull()
   })

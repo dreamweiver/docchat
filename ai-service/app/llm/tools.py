@@ -47,11 +47,19 @@ class ToolSpec:
 
 @dataclass
 class ToolCall:
-    """A single tool invocation the model asked for."""
+    """A single tool invocation the model asked for.
+
+    ``thought_signature`` is an opaque provider token attached to the model's
+    function-call part. Some providers (Gemini) REQUIRE it to be echoed back
+    verbatim when the call is replayed in the next turn's history, or they reject
+    the request. The agent treats it as a black box: store it, pass it back
+    untouched. It is never inspected or constructed outside the provider.
+    """
 
     name: str
     args: dict[str, Any]
     id: str | None = None
+    thought_signature: bytes | None = None
 
 
 @dataclass

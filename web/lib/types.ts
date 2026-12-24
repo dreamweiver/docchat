@@ -18,12 +18,20 @@ export interface Citation {
   score: number
 }
 
+/** An agent tool step surfaced live while the answer is being prepared. */
+export interface AgentStep {
+  tool: string
+  summary: string
+}
+
 /** A single chat turn rendered in the UI. */
 export interface ChatMessage {
   id: string
   role: 'user' | 'assistant'
   content: string
   citations?: Citation[]
+  /** Agent progress steps (search/calculate), shown before the answer streams. */
+  steps?: AgentStep[]
 }
 
 /**
@@ -38,4 +46,7 @@ export interface ChatTurn {
 
 /** Discriminated union of events parsed from the /chat SSE stream. */
 export type ChatStreamEvent =
-  { type: 'citations'; citations: Citation[] } | { type: 'token'; token: string } | { type: 'done' }
+  | { type: 'step'; step: AgentStep }
+  | { type: 'citations'; citations: Citation[] }
+  | { type: 'token'; token: string }
+  | { type: 'done' }

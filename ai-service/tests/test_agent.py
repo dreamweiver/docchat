@@ -17,11 +17,31 @@ from app.agent import (
     _dispatch_tool,
     _run_calculator,
     _safe_eval,
-    run_agent,
+    run_agent_events,
 )
 from app.condense import Turn
+from app.events import CitationsEvent, StepEvent, TokenEvent
 from app.llm.tools import FinalText, ToolCall, ToolCallRequest
 from app.retrieve import Retrieved
+
+
+def _collect(events):
+    """Drain a chat-event stream into (steps, citations, answer_text)."""
+    steps, citations, tokens = [], [], []
+    for ev in events:
+        if isinstance(ev, StepEvent):
+            steps.append(ev)
+        elif isinstance(ev, CitationsEvent):
+            citations = ev.citations
+        elif isinstance(ev, TokenEvent):
+            tokens.append(ev.text)
+    return steps, citations, "".join(tokens)
+
+
+def _steps_and_citations(events):
+    """Drain a chat-event stream, returning just (steps, citations)."""
+    steps, citations, _answer = _collect(events)
+    return steps, citations
 
 
 class _ScriptedProvider:
@@ -77,6 +97,12 @@ def test_dispatch_unknown_tool_returns_empty():
     text, passages = _dispatch_tool(ToolCall(name="mystery", args={}), "doc-1")
     assert passages == []
     assert "Unknown tool" in text
+
+
+def test_step_summary_for_unknown_tool():
+    from app.agent import _step_summary
+
+    assert _step_summary(ToolCall(name="mystery", args={}), "x") == "Running mystery"
 
 
 def test_dispatch_search_with_blank_query_is_rejected():
@@ -171,12 +197,33 @@ def test_agent_searches_then_calculates(monkeypatch):
     passages = [Retrieved("Cable car 15000 KRW/day", 1, 1, 0.9)]
     _patch(monkeypatch, provider, lambda doc, q: passages)
 
-    stream, citations = run_agent("doc-1", "total for 6 days?")
-    list(stream)
+    stream, citations = _steps_and_citations(run_agent_events("doc-1", "total for 6 days?"))
 
     assert provider.tool_turn_calls == 3  # search + calc + final
     # Only the search contributes citations; the calculator does not.
     assert citations == passages
+
+
+def test_calculator_result_reaches_final_answer_prompt(monkeypatch):
+    # Regression: the calculator output must be in the final-answer prompt, or the
+    # model refuses a derived figure ("I couldn't find that in the document").
+    provider = _ScriptedProvider(
+        [
+            _search("per-adult price", "s1"),
+            ToolCallRequest(
+                calls=[ToolCall(name="calculator", args={"expression": "15000 * 4"}, id="c1")]
+            ),
+            FinalText(text="done"),
+        ]
+    )
+    _patch(monkeypatch, provider, lambda doc, q: [Retrieved("15000 KRW per adult", 1, 1, 0.9)])
+
+    list(run_agent_events("doc-1", "total for a family of 4?"))
+
+    _system, user = provider.stream_prompt
+    # Both the retrieved passage AND the calculator's result are in the prompt.
+    assert "15000 KRW per adult" in user
+    assert "60000" in user  # 15000 * 4, from the calculator tool note
 
 
 # --- loop behaviour ----------------------------------------------------------
@@ -198,10 +245,9 @@ def test_single_search_then_final_answer(monkeypatch):
 
     _patch(monkeypatch, provider, fake_retrieve)
 
-    stream, citations = run_agent("doc-1", "how much does it cost?")
-    tokens = list(stream)
+    _steps, citations, answer = _collect(run_agent_events("doc-1", "how much does it cost?"))
 
-    assert tokens == ["final ", "answer"]
+    assert answer == "final answer"
     assert searched == [("doc-1", "cost")]
     assert citations == passages
     # Final streaming prompt grounded the gathered passage.
@@ -222,7 +268,7 @@ def test_multiple_searches_accumulate_and_dedupe(monkeypatch):
     results = iter([p1, p2])
     _patch(monkeypatch, provider, lambda doc, q: next(results))
 
-    _, citations = run_agent("doc-1", "compare day 2 and day 3")
+    _, citations = _steps_and_citations(run_agent_events("doc-1", "compare day 2 and day 3"))
 
     # Two searches ran; the duplicate "Day 2 Namsan" is collapsed.
     assert provider.tool_turn_calls == 3  # 2 tool turns + 1 final
@@ -245,9 +291,39 @@ def test_parallel_tool_calls_in_one_turn(monkeypatch):
     calls = []
     _patch(monkeypatch, provider, lambda doc, q: (calls.append(q), [Retrieved(q, 1, 1, 0.5)])[1])
 
-    _, citations = run_agent("doc-1", "two things")
+    _, citations = _steps_and_citations(run_agent_events("doc-1", "two things"))
     assert calls == ["x", "y"]
     assert {c.content for c in citations} == {"x", "y"}
+
+
+def test_steps_are_emitted_for_each_tool_call(monkeypatch):
+    provider = _ScriptedProvider(
+        [
+            _search("namsan", "s1"),
+            ToolCallRequest(
+                calls=[ToolCall(name="calculator", args={"expression": "2+2"}, id="c1")]
+            ),
+            FinalText(text="done"),
+        ]
+    )
+    _patch(monkeypatch, provider, lambda doc, q: [Retrieved("p", 1, 1, 0.5)])
+
+    steps, _citations, _answer = _collect(run_agent_events("doc-1", "q"))
+
+    assert [s.tool for s in steps] == ["search_document", "calculator"]
+    assert "Searching: namsan" in steps[0].summary
+    assert "Calculating: 2+2 = 4" in steps[1].summary
+
+
+def test_event_order_is_steps_then_citations_then_tokens_then_done(monkeypatch):
+    provider = _ScriptedProvider([_search("q", "s1"), FinalText(text="done")])
+    _patch(monkeypatch, provider, lambda doc, q: [Retrieved("p", 1, 1, 0.5)])
+
+    kinds = [type(ev).__name__ for ev in run_agent_events("doc-1", "q")]
+    assert kinds[0] == "StepEvent"
+    assert kinds[1] == "CitationsEvent"
+    assert kinds[-1] == "DoneEvent"
+    assert kinds[2:-1] == ["TokenEvent", "TokenEvent"]  # "final ", "answer"
 
 
 def test_immediate_final_answer_without_searching(monkeypatch):
@@ -255,9 +331,9 @@ def test_immediate_final_answer_without_searching(monkeypatch):
     searched = []
     _patch(monkeypatch, provider, lambda doc, q: (searched.append(q), [])[1])
 
-    stream, citations = run_agent("doc-1", "hello")
-    list(stream)
+    steps, citations, _answer = _collect(run_agent_events("doc-1", "hello"))
     assert searched == []       # model chose not to search
+    assert steps == []          # no tools -> no step events
     assert citations == []
     assert provider.tool_turn_calls == 1
 
@@ -269,8 +345,7 @@ def test_max_iterations_cap_stops_the_loop(monkeypatch):
     provider = _ScriptedProvider([always_search] * 10)
     _patch(monkeypatch, provider, lambda doc, q: [Retrieved("p", 1, 1, 0.5)])
 
-    stream, _ = run_agent("doc-1", "loop forever?")
-    list(stream)
+    list(run_agent_events("doc-1", "loop forever?"))
 
     # Exactly max_agent_iterations tool turns, then it answered from what it had.
     assert provider.tool_turn_calls == 3
@@ -289,7 +364,7 @@ def test_history_seeds_the_conversation(monkeypatch):
     provider.complete_with_tools = capture_tools  # type: ignore[assignment]
 
     history = [Turn("user", "about Namsan"), Turn("assistant", "it has a tower")]
-    run_agent("doc-1", "how tall?", history)
+    list(run_agent_events("doc-1", "how tall?", history))
 
     roles = [m.role for m in captured["messages"]]
     assert roles == ["user", "assistant", "user"]  # history then the new question

@@ -81,14 +81,19 @@ def test_delete_document_not_found_returns_404(monkeypatch):
 
 
 def test_chat_streams_citations_then_tokens_then_done(monkeypatch):
+    from app.events import CitationsEvent, DoneEvent, TokenEvent
+
     passages = [Retrieved(content="ctx", page_start=1, page_end=2, score=0.1234)]
 
-    def fake_answer_stream(document_id, question, history=None):
+    def fake_answer_events(document_id, question, history=None):
         assert document_id == "doc-1"
         assert question == "What?"
-        return iter(["Hello", " world"]), passages
+        yield CitationsEvent(citations=passages)
+        yield TokenEvent(text="Hello")
+        yield TokenEvent(text=" world")
+        yield DoneEvent()
 
-    monkeypatch.setattr(main, "answer_stream", fake_answer_stream)
+    monkeypatch.setattr(main, "answer_events", fake_answer_events)
 
     resp = client.post("/chat", json={"document_id": "doc-1", "question": "What?"})
 
@@ -106,14 +111,36 @@ def test_chat_streams_citations_then_tokens_then_done(monkeypatch):
     assert body.rstrip().endswith("event: done\ndata: {}")
 
 
+def test_chat_streams_agent_step_events(monkeypatch):
+    from app.events import CitationsEvent, DoneEvent, StepEvent, TokenEvent
+
+    def fake_answer_events(document_id, question, history=None):
+        yield StepEvent(tool="search_document", summary="Searching: cost")
+        yield CitationsEvent(citations=[])
+        yield TokenEvent(text="hi")
+        yield DoneEvent()
+
+    monkeypatch.setattr(main, "answer_events", fake_answer_events)
+
+    resp = client.post("/chat", json={"document_id": "doc-1", "question": "cost?"})
+    body = resp.text
+    assert "event: step" in body
+    assert '"tool": "search_document"' in body
+    assert "Searching: cost" in body
+    # Step comes before citations/tokens.
+    assert body.index("event: step") < body.index("event: citations")
+
+
 def test_chat_forwards_history_as_turns(monkeypatch):
+    from app.events import DoneEvent
+
     seen = {}
 
-    def fake_answer_stream(document_id, question, history=None):
+    def fake_answer_events(document_id, question, history=None):
         seen["history"] = history
-        return iter(["ok"]), []
+        yield DoneEvent()
 
-    monkeypatch.setattr(main, "answer_stream", fake_answer_stream)
+    monkeypatch.setattr(main, "answer_events", fake_answer_events)
 
     resp = client.post(
         "/chat",
@@ -136,13 +163,15 @@ def test_chat_forwards_history_as_turns(monkeypatch):
 
 
 def test_chat_without_history_passes_empty_list(monkeypatch):
+    from app.events import DoneEvent
+
     seen = {}
 
-    def fake_answer_stream(document_id, question, history=None):
+    def fake_answer_events(document_id, question, history=None):
         seen["history"] = history
-        return iter(["ok"]), []
+        yield DoneEvent()
 
-    monkeypatch.setattr(main, "answer_stream", fake_answer_stream)
+    monkeypatch.setattr(main, "answer_events", fake_answer_events)
 
     resp = client.post("/chat", json={"document_id": "doc-1", "question": "What?"})
     assert resp.status_code == 200

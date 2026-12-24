@@ -92,27 +92,43 @@ def test_answer_stream_condenses_followup_and_includes_history(monkeypatch):
     assert "Pricing details" in user
 
 
-def test_answer_stream_delegates_to_agent_when_agentic(monkeypatch):
-    # With agentic on, answer_stream hands off to run_agent and returns its result.
+def test_answer_events_delegates_to_agent_when_agentic(monkeypatch):
+    # With agentic on, answer_events yields the agent's event stream.
+    from app.events import CitationsEvent, DoneEvent, StepEvent, TokenEvent
+
     monkeypatch.setattr(chat_mod.settings, "agentic", True)
     passages = [Retrieved(content="Agent ctx", page_start=1, page_end=1, score=1.0)]
 
-    def fake_run_agent(doc, q, history=None):
+    def fake_run_agent_events(doc, q, history=None):
         assert doc == "doc-1"
         assert q == "agent question"
-        return iter(["agent ", "answer"]), passages
+        return iter(
+            [
+                StepEvent(tool="search_document", summary="Searching: x"),
+                CitationsEvent(citations=passages),
+                TokenEvent(text="agent answer"),
+                DoneEvent(),
+            ]
+        )
 
     import app.agent as agent_mod
 
-    monkeypatch.setattr(agent_mod, "run_agent", fake_run_agent)
+    monkeypatch.setattr(agent_mod, "run_agent_events", fake_run_agent_events)
 
-    stream, returned = answer_stream("doc-1", "agent question")
-    assert list(stream) == ["agent ", "answer"]
-    assert returned is passages
+    events = list(chat_mod.answer_events("doc-1", "agent question"))
+    assert [type(e).__name__ for e in events] == [
+        "StepEvent",
+        "CitationsEvent",
+        "TokenEvent",
+        "DoneEvent",
+    ]
 
 
-def test_answer_stream_falls_back_to_pipeline_when_agent_errors(monkeypatch):
-    # If the agent loop raises, answer_stream must fall back to the Phase-2 path.
+def test_answer_events_falls_back_to_pipeline_when_agent_errors(monkeypatch):
+    # If the agent setup raises, answer_events falls back to the Phase-2 path
+    # without having yielded anything (no half-sent stream).
+    from app.events import CitationsEvent, DoneEvent, TokenEvent
+
     monkeypatch.setattr(chat_mod.settings, "agentic", True)
     passages = [Retrieved(content="Fallback ctx", page_start=2, page_end=2, score=0.7)]
     monkeypatch.setattr(chat_mod, "retrieve", lambda doc, q: passages)
@@ -124,11 +140,30 @@ def test_answer_stream_falls_back_to_pipeline_when_agent_errors(monkeypatch):
     def boom(doc, q, history=None):
         raise RuntimeError("agent exploded")
 
-    monkeypatch.setattr(agent_mod, "run_agent", boom)
+    monkeypatch.setattr(agent_mod, "run_agent_events", boom)
 
-    stream, returned = answer_stream("doc-1", "q")
-    assert list(stream) == ["answer ", "text"]  # Phase-2 provider stream
-    assert returned is passages                  # Phase-2 retrieval result
+    events = list(chat_mod.answer_events("doc-1", "q"))
+    # Phase-2 shape: one CitationsEvent, the provider's tokens, then Done.
+    assert isinstance(events[0], CitationsEvent)
+    assert events[0].citations is passages
+    assert "".join(e.text for e in events if isinstance(e, TokenEvent)) == "answer text"
+    assert isinstance(events[-1], DoneEvent)
+
+
+def test_answer_events_non_agentic_pipeline_shape(monkeypatch):
+    # Default (non-agentic): answer_events wraps answer_stream into events.
+    from app.events import CitationsEvent, DoneEvent
+
+    monkeypatch.setattr(chat_mod.settings, "agentic", False)
+    passages = [Retrieved(content="ctx", page_start=1, page_end=1, score=0.5)]
+    monkeypatch.setattr(chat_mod, "retrieve", lambda doc, q: passages)
+    fake = _FakeProvider()
+    monkeypatch.setattr(chat_mod, "get_provider", lambda: fake)
+
+    events = list(chat_mod.answer_events("doc-1", "q"))
+    assert isinstance(events[0], CitationsEvent)
+    assert not any(type(e).__name__ == "StepEvent" for e in events)  # no steps in pipeline
+    assert isinstance(events[-1], DoneEvent)
 
 
 def test_retrieve_embeds_question_and_maps_rows(monkeypatch):

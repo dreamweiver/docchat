@@ -156,10 +156,12 @@ class GeminiProvider:
         for m in messages:
             if m.role == "tool":
                 # A tool's output goes back as a function_response part. Gemini
-                # expects the payload under a "result" key.
+                # only accepts the roles "user" and "model" — a function response
+                # is sent with role="user" (NOT "tool", which the API rejects with
+                # 400 INVALID_ARGUMENT). The payload goes under a "result" key.
                 contents.append(
                     types.Content(
-                        role="tool",
+                        role="user",
                         parts=[
                             types.Part.from_function_response(
                                 name=m.name or "", response={"result": m.content}
@@ -172,9 +174,14 @@ class GeminiProvider:
             if m.content:
                 parts.append(types.Part.from_text(text=m.content))
             for call in m.tool_calls:
-                parts.append(
-                    types.Part.from_function_call(name=call.name, args=call.args)
+                # Rebuild the function-call part, preserving the thought_signature
+                # Gemini attached — it rejects a replayed call that drops it.
+                part = types.Part(
+                    function_call=types.FunctionCall(name=call.name, args=call.args)
                 )
+                if call.thought_signature is not None:
+                    part.thought_signature = call.thought_signature
+                parts.append(part)
             # Gemini uses "model" for assistant turns; "user" otherwise.
             role = "model" if m.role == "assistant" else "user"
             contents.append(types.Content(role=role, parts=parts))
@@ -210,16 +217,34 @@ class GeminiProvider:
                 config=config,
             )
         )
-        # If the model asked for tools, return them; otherwise it's a final answer.
-        fcalls = getattr(resp, "function_calls", None) or []
-        if fcalls:
-            return ToolCallRequest(
-                calls=[
-                    ToolCall(name=fc.name, args=dict(fc.args or {}), id=getattr(fc, "id", None))
-                    for fc in fcalls
-                ]
-            )
+        # Read function calls from the raw response parts (not the `function_calls`
+        # convenience accessor) so we can capture each part's thought_signature —
+        # Gemini REQUIRES it echoed back when the call is replayed next turn.
+        calls = self._extract_tool_calls(resp)
+        if calls:
+            return ToolCallRequest(calls=calls)
         return FinalText(text=resp.text or "")
+
+    def _extract_tool_calls(self, resp) -> list[ToolCall]:
+        """Pull function-call ToolCalls (with thought_signature) from a response."""
+        calls: list[ToolCall] = []
+        candidates = getattr(resp, "candidates", None) or []
+        for cand in candidates:
+            content = getattr(cand, "content", None)
+            parts = getattr(content, "parts", None) or []
+            for part in parts:
+                fc = getattr(part, "function_call", None)
+                if fc is None:
+                    continue
+                calls.append(
+                    ToolCall(
+                        name=fc.name,
+                        args=dict(fc.args or {}),
+                        id=getattr(fc, "id", None),
+                        thought_signature=getattr(part, "thought_signature", None),
+                    )
+                )
+        return calls
 
 
 _provider: LLMProvider | None = None

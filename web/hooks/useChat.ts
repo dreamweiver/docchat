@@ -58,7 +58,12 @@ export function useChat({ documentId, setMessages }: UseChatArgs): UseChatResult
 
       try {
         for await (const event of streamChat(documentId, question, history, controller.signal)) {
-          if (event.type === 'citations') {
+          if (event.type === 'step') {
+            patch(setMessages, assistantId, (m) => ({
+              ...m,
+              steps: [...(m.steps ?? []), event.step],
+            }))
+          } else if (event.type === 'citations') {
             patch(setMessages, assistantId, (m) => ({ ...m, citations: event.citations }))
           } else if (event.type === 'token') {
             patch(setMessages, assistantId, (m) => ({ ...m, content: m.content + event.token }))
