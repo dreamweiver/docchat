@@ -67,6 +67,18 @@ class Settings(BaseSettings):
     # How many most-recent history messages to use (caps prompt tokens / cost).
     history_turns: int = 6
 
+    # Agentic mode (Phase 3): instead of one fixed retrieve->generate pass, run a
+    # tool-use loop — the model is offered tools (search_document, …) and decides
+    # which to call, iteratively, before answering. This lets it search multiple
+    # times with refined queries for multi-part questions. Default OFF so the
+    # proven Phase-2 pipeline stays the fallback and the two can be A/B compared.
+    # Fail-safe: any loop error falls back to the Phase-2 answer path.
+    agentic: bool = False
+    # Hard cap on tool-call rounds per question — bounds free-tier LLM calls so a
+    # confused agent can't loop and exhaust the per-minute quota. On reaching it,
+    # the loop stops and answers from whatever it has gathered so far.
+    max_agent_iterations: int = 4
+
 
     # Embedding concurrency. The embedding model returns a meaningless single
     # vector when given a list (verified), so we must embed one text per call.

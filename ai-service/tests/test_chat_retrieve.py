@@ -92,6 +92,45 @@ def test_answer_stream_condenses_followup_and_includes_history(monkeypatch):
     assert "Pricing details" in user
 
 
+def test_answer_stream_delegates_to_agent_when_agentic(monkeypatch):
+    # With agentic on, answer_stream hands off to run_agent and returns its result.
+    monkeypatch.setattr(chat_mod.settings, "agentic", True)
+    passages = [Retrieved(content="Agent ctx", page_start=1, page_end=1, score=1.0)]
+
+    def fake_run_agent(doc, q, history=None):
+        assert doc == "doc-1"
+        assert q == "agent question"
+        return iter(["agent ", "answer"]), passages
+
+    import app.agent as agent_mod
+
+    monkeypatch.setattr(agent_mod, "run_agent", fake_run_agent)
+
+    stream, returned = answer_stream("doc-1", "agent question")
+    assert list(stream) == ["agent ", "answer"]
+    assert returned is passages
+
+
+def test_answer_stream_falls_back_to_pipeline_when_agent_errors(monkeypatch):
+    # If the agent loop raises, answer_stream must fall back to the Phase-2 path.
+    monkeypatch.setattr(chat_mod.settings, "agentic", True)
+    passages = [Retrieved(content="Fallback ctx", page_start=2, page_end=2, score=0.7)]
+    monkeypatch.setattr(chat_mod, "retrieve", lambda doc, q: passages)
+    fake = _FakeProvider()
+    monkeypatch.setattr(chat_mod, "get_provider", lambda: fake)
+
+    import app.agent as agent_mod
+
+    def boom(doc, q, history=None):
+        raise RuntimeError("agent exploded")
+
+    monkeypatch.setattr(agent_mod, "run_agent", boom)
+
+    stream, returned = answer_stream("doc-1", "q")
+    assert list(stream) == ["answer ", "text"]  # Phase-2 provider stream
+    assert returned is passages                  # Phase-2 retrieval result
+
+
 def test_retrieve_embeds_question_and_maps_rows(monkeypatch):
     # Pure-vector path (hybrid disabled): single scored query, rows mapped 1:1.
     monkeypatch.setattr(retrieve_mod.settings, "hybrid_search", False)

@@ -51,12 +51,24 @@ def answer_stream(
 ) -> tuple[Iterator[str], list[Retrieved]]:
     """Return (token iterator, citations). Caller streams the tokens via SSE.
 
-    When conversation memory is on and ``history`` is provided, the follow-up is
-    first condensed into a standalone query so retrieval searches the real
-    intent; recent turns are also passed into the generation prompt so the model
-    can resolve references. History never relaxes the "answer only from the
+    When ``settings.agentic`` is on, delegate to the Phase-3 tool-use agent loop;
+    any error there falls back to the Phase-2 pipeline below, so the agent can
+    only add capability, never break chat.
+
+    Phase-2 path: when conversation memory is on and ``history`` is provided, the
+    follow-up is first condensed into a standalone query so retrieval searches the
+    real intent; recent turns are also passed into the generation prompt so the
+    model can resolve references. History never relaxes the "answer only from the
     retrieved context" rule (see SYSTEM_PROMPT).
     """
+    if settings.agentic:
+        try:
+            from app.agent import run_agent
+
+            return run_agent(document_id, question, history)
+        except Exception:  # noqa: BLE001 — never let the agent loop break chat
+            pass  # fall through to the proven Phase-2 pipeline
+
     recent = (history or [])[-settings.history_turns :] if settings.conversation_memory else []
     search_query = condense_question(recent, question)
     passages = retrieve(document_id, search_query)
