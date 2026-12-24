@@ -83,7 +83,7 @@ def test_delete_document_not_found_returns_404(monkeypatch):
 def test_chat_streams_citations_then_tokens_then_done(monkeypatch):
     passages = [Retrieved(content="ctx", page_start=1, page_end=2, score=0.1234)]
 
-    def fake_answer_stream(document_id, question):
+    def fake_answer_stream(document_id, question, history=None):
         assert document_id == "doc-1"
         assert question == "What?"
         return iter(["Hello", " world"]), passages
@@ -104,6 +104,61 @@ def test_chat_streams_citations_then_tokens_then_done(monkeypatch):
     assert body.index("event: citations") < body.index("event: token")
     assert '"Hello"' in body
     assert body.rstrip().endswith("event: done\ndata: {}")
+
+
+def test_chat_forwards_history_as_turns(monkeypatch):
+    seen = {}
+
+    def fake_answer_stream(document_id, question, history=None):
+        seen["history"] = history
+        return iter(["ok"]), []
+
+    monkeypatch.setattr(main, "answer_stream", fake_answer_stream)
+
+    resp = client.post(
+        "/chat",
+        json={
+            "document_id": "doc-1",
+            "question": "its cost?",
+            "history": [
+                {"role": "user", "content": "about the X API"},
+                {"role": "assistant", "content": "it does foo"},
+            ],
+        },
+    )
+
+    assert resp.status_code == 200
+    history = seen["history"]
+    assert [(t.role, t.content) for t in history] == [
+        ("user", "about the X API"),
+        ("assistant", "it does foo"),
+    ]
+
+
+def test_chat_without_history_passes_empty_list(monkeypatch):
+    seen = {}
+
+    def fake_answer_stream(document_id, question, history=None):
+        seen["history"] = history
+        return iter(["ok"]), []
+
+    monkeypatch.setattr(main, "answer_stream", fake_answer_stream)
+
+    resp = client.post("/chat", json={"document_id": "doc-1", "question": "What?"})
+    assert resp.status_code == 200
+    assert seen["history"] == []
+
+
+def test_chat_rejects_invalid_history_role():
+    resp = client.post(
+        "/chat",
+        json={
+            "document_id": "doc-1",
+            "question": "q",
+            "history": [{"role": "system", "content": "nope"}],
+        },
+    )
+    assert resp.status_code == 422  # role must be user|assistant
 
 
 def test_chat_rejects_missing_fields():

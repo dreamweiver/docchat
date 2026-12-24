@@ -231,7 +231,8 @@ docchat/
   retrieval hit-rate). The evals are the senior-level differentiator.
   **Status (in progress):** ✅ eval harness + 80% coverage gate · ✅ sentence-aware
   chunking + concurrent embedding · ✅ hybrid search (vector + keyword, fused with RRF)
-  · ✅ LLM re-ranking · ⬜ conversation memory (remaining).
+  · ✅ LLM re-ranking · ✅ conversation memory (follow-up condensing + history-aware
+  answers; client-sent history, server stateless).
 - **Phase 3:** turn it into an **agent** with tool-use (search docs, calculator, external
   API, clarifying questions) via function-calling / MCP.
 
@@ -251,6 +252,11 @@ Yes — Gemini on the free tier carries all three phases. Details so there are n
   or run a cross-encoder reranker **locally for free** via `sentence-transformers`. Provider-
   independent either way. ✅ Implemented via the Gemini scoring option (one `complete()` call
   through the swappable provider; fail-safe fallback to fused order). Adds one LLM call/query.
+- **Conversation memory** — ✅ Implemented. The client sends recent chat history per request
+  (server stays stateless, keeping "nothing stored server-side"); one `complete()` call
+  condenses a follow-up into a standalone query before retrieval, and recent turns go into the
+  generation prompt to resolve references. Fail-safe: no history / LLM error / empty rewrite
+  falls back to the raw question. Adds at most one extra LLM call per follow-up. Free.
 - **RAGAS evals** — ⚠️ the one provider-specific step. RAGAS calls *an LLM* to judge, and
   defaults to OpenAI. It supports **custom LLM + embedding wrappers**, so point it at Gemini
   explicitly (wrap the same `llm/provider.py`). Works on free tier; just run evals in small

@@ -49,6 +49,49 @@ def test_answer_stream_builds_grounded_prompt_and_returns_passages(monkeypatch):
     assert "Alpha" in user  # retrieved context is in the prompt
 
 
+def test_answer_stream_condenses_followup_and_includes_history(monkeypatch):
+    from app import condense as condense_mod
+    from app.condense import Turn
+
+    passages = [Retrieved(content="Pricing details", page_start=4, page_end=4, score=0.8)]
+    searched = {}
+
+    def fake_retrieve(doc, q):
+        searched["query"] = q
+        return passages
+
+    monkeypatch.setattr(chat_mod, "retrieve", fake_retrieve)
+    monkeypatch.setattr(chat_mod.settings, "conversation_memory", True)
+
+    # condense_question (called inside answer_stream) rewrites the follow-up.
+    class _CondenseProvider:
+        def complete(self, system, user):
+            return "What is the cost of the X API?"
+
+    monkeypatch.setattr(condense_mod, "get_provider", lambda: _CondenseProvider())
+
+    # answer_stream's own provider handles the generation stream.
+    gen = _FakeProvider()
+    monkeypatch.setattr(chat_mod, "get_provider", lambda: gen)
+
+    history = [
+        Turn("user", "Tell me about the X API."),
+        Turn("assistant", "The X API does foo."),
+    ]
+    stream, returned = answer_stream("doc-1", "what about its cost?", history)
+    list(stream)
+
+    # Retrieval used the condensed, standalone query — not the raw pronoun form.
+    assert searched["query"] == "What is the cost of the X API?"
+    assert returned is passages
+    _, user = gen.seen_prompts
+    # Generation prompt carries the history and the original question + context.
+    assert "Chat history:" in user
+    assert "Tell me about the X API." in user
+    assert "what about its cost?" in user
+    assert "Pricing details" in user
+
+
 def test_retrieve_embeds_question_and_maps_rows(monkeypatch):
     # Pure-vector path (hybrid disabled): single scored query, rows mapped 1:1.
     monkeypatch.setattr(retrieve_mod.settings, "hybrid_search", False)

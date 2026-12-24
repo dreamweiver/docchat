@@ -5,7 +5,7 @@
  */
 
 import { SSEParser } from '@/lib/sse'
-import type { AppConfig, ChatStreamEvent, IngestResult } from '@/lib/types'
+import type { AppConfig, ChatStreamEvent, ChatTurn, IngestResult } from '@/lib/types'
 
 const API_BASE_URL = process.env.NEXT_PUBLIC_API_BASE_URL ?? 'http://127.0.0.1:8000'
 
@@ -54,17 +54,19 @@ export async function documentExists(documentId: string): Promise<boolean> {
 /**
  * Ask a question about a document and yield parsed stream events as they
  * arrive. An async generator so callers can `for await` over tokens without
- * knowing anything about SSE framing.
+ * knowing anything about SSE framing. `history` carries prior turns so the
+ * backend can resolve follow-ups; omit/empty for a stateless single-shot.
  */
 export async function* streamChat(
   documentId: string,
   question: string,
+  history: ChatTurn[] = [],
   signal?: AbortSignal,
 ): AsyncGenerator<ChatStreamEvent> {
   const res = await fetch(`${API_BASE_URL}/chat`, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ document_id: documentId, question }),
+    body: JSON.stringify({ document_id: documentId, question, history }),
     signal,
   })
   if (!res.ok || !res.body) {

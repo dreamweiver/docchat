@@ -40,15 +40,18 @@ DocChat is a RAG pipeline in two phases. [`docs/how-rag-works.md`](docs/how-rag-
 3. **Embed** each chunk via Gemini into a 768-dim vector. Calls run through a bounded thread pool (`embed_concurrency`) because the model can't batch — a large speedup on big PDFs while staying under the free-tier cap.
 4. **Store** chunks in Postgres/pgvector, alongside a generated `content_tsv` full-text column (kept in sync automatically) for keyword search.
 
-**Query** (every question — [`retrieve.py`](ai-service/app/retrieve.py) → [`chat.py`](ai-service/app/chat.py)):
+**Query** (every question — [`condense.py`](ai-service/app/condense.py) → [`retrieve.py`](ai-service/app/retrieve.py) → [`chat.py`](ai-service/app/chat.py)):
 
-1. **Embed the question** with the same model.
-2. **Hybrid retrieve** — two arms in parallel: a **vector** arm (pgvector cosine, for meaning) and a **keyword** arm (Postgres full-text `websearch_to_tsquery`, for exact terms like names/IDs/acronyms the embedding smooths over). Each pulls `fetch_k` candidates.
-3. **Fuse** the two ranked lists with **Reciprocal Rank Fusion** — it combines by rank position, so the arms' incomparable scores (cosine vs. `ts_rank_cd`) need no normalization. This maximizes recall.
-4. **Re-rank** — one LLM call scores the top `rerank_candidates` fused passages for relevance and reorders them, keeping the final `top_k`. This adds precision. **Fail-safe:** any LLM error or unparseable response falls back to the fused order, so it can only help, never break retrieval.
-5. **Generate** — the retrieved chunks go into a grounded prompt ("answer ONLY from the context, cite pages, refuse if absent"); Gemini streams the answer over SSE with citation chips.
+1. **Condense the follow-up** — if the client sent chat history, one LLM call rewrites a context-dependent question ("what about its cost?") into a standalone query ("what is the cost of the X API?") so retrieval searches the real intent, not a dangling pronoun. **Fail-safe:** no history, an LLM error, or an empty rewrite falls back to the raw question, so it can only help, never break retrieval.
+2. **Embed the question** with the same model.
+3. **Hybrid retrieve** — two arms in parallel: a **vector** arm (pgvector cosine, for meaning) and a **keyword** arm (Postgres full-text `websearch_to_tsquery`, for exact terms like names/IDs/acronyms the embedding smooths over). Each pulls `fetch_k` candidates.
+4. **Fuse** the two ranked lists with **Reciprocal Rank Fusion** — it combines by rank position, so the arms' incomparable scores (cosine vs. `ts_rank_cd`) need no normalization. This maximizes recall.
+5. **Re-rank** — one LLM call scores the top `rerank_candidates` fused passages for relevance and reorders them, keeping the final `top_k`. This adds precision. **Fail-safe:** any LLM error or unparseable response falls back to the fused order, so it can only help, never break retrieval.
+6. **Generate** — the retrieved chunks (plus recent history, to resolve references) go into a grounded prompt ("answer ONLY from the context, cite pages, refuse if absent" — history is never a source); Gemini streams the answer over SSE with citation chips.
 
-Each retrieval stage is independently toggleable for A/B comparison — `HYBRID_SEARCH`, `RERANK` — along with knobs `top_k`, `fetch_k`, `rrf_k`, `rerank_candidates` in [`config.py`](ai-service/app/config.py). All model access goes through a swappable provider interface ([`llm/provider.py`](ai-service/app/llm/provider.py)), so switching providers (or pointing just the re-ranker/eval-judge elsewhere) is a one-file change.
+The server stores no conversation state — the client sends recent turns per request (it already persists them for session resume), keeping the "nothing stored server-side" property.
+
+Each retrieval stage is independently toggleable for A/B comparison — `HYBRID_SEARCH`, `RERANK`, `CONVERSATION_MEMORY` — along with knobs `top_k`, `fetch_k`, `rrf_k`, `rerank_candidates`, `history_turns` in [`config.py`](ai-service/app/config.py). All model access goes through a swappable provider interface ([`llm/provider.py`](ai-service/app/llm/provider.py)), so switching providers (or pointing just the re-ranker/eval-judge elsewhere) is a one-file change.
 
 Design constraint across all phases: **zero spend** — Gemini free tier (768-dim embeddings + Flash-class generation) and pgvector on a Neon/Supabase free-tier Postgres.
 
@@ -92,6 +95,6 @@ cd ai-service && uv run ruff check . && uv run pytest
 ## Roadmap
 
 - **Phase 1 (done):** plain RAG — retrieve top-k chunks, answer with citations, refuse out-of-doc questions. Plus retention, explicit clear, and session resume.
-- **Phase 2 (in progress):** ✅ sentence-aware chunking · ✅ hybrid (keyword + vector) search with RRF fusion · ✅ LLM re-ranking · ✅ RAGAS eval harness · ⬜ conversation memory.
+- **Phase 2 (in progress):** ✅ sentence-aware chunking · ✅ hybrid (keyword + vector) search with RRF fusion · ✅ LLM re-ranking · ✅ RAGAS eval harness · ✅ conversation memory (follow-up condensing + history-aware answers).
 - **Phase 3:** agentic tool-use (function calling / MCP).
 - **Later:** multi-user accounts (Clerk) — document ownership + per-user library (as a feature/skill exercise, not a privacy mechanism).

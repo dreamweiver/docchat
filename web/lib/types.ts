@@ -26,6 +26,16 @@ export interface ChatMessage {
   citations?: Citation[]
 }
 
+/**
+ * The minimal turn shape sent to the backend as conversation history — role and
+ * text only (no id, no citations). The server is stateless: it stores no
+ * history, it only reads what each request sends.
+ */
+export interface ChatTurn {
+  role: 'user' | 'assistant'
+  content: string
+}
+
 /** Discriminated union of events parsed from the /chat SSE stream. */
 export type ChatStreamEvent =
   { type: 'citations'; citations: Citation[] } | { type: 'token'; token: string } | { type: 'done' }
