@@ -6,10 +6,15 @@
 
 import { useCallback, useRef, useState } from 'react'
 import { streamChat } from '@/lib/api'
-import type { ChatMessage } from '@/lib/types'
+import type { ChatMessage, ChatTurn } from '@/lib/types'
 
 let idCounter = 0
 const nextId = () => `m${Date.now()}_${++idCounter}`
+
+/** Map full UI messages to the wire history shape (role + text only). */
+function toHistory(messages: ChatMessage[]): ChatTurn[] {
+  return messages.map((m) => ({ role: m.role, content: m.content }))
+}
 
 interface UseChatArgs {
   documentId: string | null
@@ -34,18 +39,25 @@ export function useChat({ documentId, setMessages }: UseChatArgs): UseChatResult
       setError(null)
       const userMsg: ChatMessage = { id: nextId(), role: 'user', content: question }
       const assistantId = nextId()
-      setMessages((prev) => [
-        ...prev,
-        userMsg,
-        { id: assistantId, role: 'assistant', content: '', citations: [] },
-      ])
+      // Capture the history (turns before this question) while we append the new
+      // pair, so what we send to the backend excludes the in-flight turn and
+      // never races a stale closure over `messages`.
+      let history: ChatTurn[] = []
+      setMessages((prev) => {
+        history = toHistory(prev)
+        return [
+          ...prev,
+          userMsg,
+          { id: assistantId, role: 'assistant', content: '', citations: [] },
+        ]
+      })
       setIsStreaming(true)
 
       const controller = new AbortController()
       abortRef.current = controller
 
       try {
-        for await (const event of streamChat(documentId, question, controller.signal)) {
+        for await (const event of streamChat(documentId, question, history, controller.signal)) {
           if (event.type === 'citations') {
             patch(setMessages, assistantId, (m) => ({ ...m, citations: event.citations }))
           } else if (event.type === 'token') {

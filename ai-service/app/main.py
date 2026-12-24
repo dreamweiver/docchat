@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 import os
 import tempfile
+from typing import Literal
 
 from fastapi import FastAPI, File, HTTPException, UploadFile
 from fastapi.middleware.cors import CORSMiddleware
@@ -12,6 +13,7 @@ from fastapi.responses import RedirectResponse, StreamingResponse
 from pydantic import BaseModel
 
 from app.chat import answer_stream
+from app.condense import Turn
 from app.config import settings
 from app.documents import delete_document, document_exists
 from app.ingest import ingest_pdf
@@ -57,9 +59,18 @@ async def ingest(file: UploadFile = File(...)) -> dict:  # noqa: B008 (FastAPI d
         os.unlink(tmp_path)
 
 
+class ChatTurn(BaseModel):
+    role: Literal["user", "assistant"]
+    content: str
+
+
 class ChatRequest(BaseModel):
     document_id: str
     question: str
+    # Prior turns the client holds (it owns history; the server stores nothing).
+    # Used to condense follow-ups before retrieval and to resolve references in
+    # the answer prompt. Optional — absent/empty means a stateless single-shot.
+    history: list[ChatTurn] | None = None
 
 
 @app.get("/documents/{document_id}/exists")
@@ -87,7 +98,8 @@ def delete_document_route(document_id: str) -> dict:
 
 @app.post("/chat")
 def chat(req: ChatRequest) -> StreamingResponse:
-    stream, passages = answer_stream(req.document_id, req.question)
+    history = [Turn(role=t.role, content=t.content) for t in (req.history or [])]
+    stream, passages = answer_stream(req.document_id, req.question, history)
 
     def event_gen():
         # First event: citations, so the UI can render sources immediately.

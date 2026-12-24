@@ -52,6 +52,21 @@ class Settings(BaseSettings):
     # gives the re-ranker more to choose from. One call total, not one per chunk.
     rerank_candidates: int = 10
 
+    # Conversation memory (Phase 2): use recent chat history so follow-up
+    # questions work. Two uses, both fed by history the (stateless) client
+    # sends per request — nothing is stored server-side:
+    #   1. Condense a context-dependent follow-up ("what about its cost?") into a
+    #      standalone query BEFORE retrieval, so the vector/keyword arms search
+    #      the real intent, not a pronoun. One extra LLM call; fail-safe (falls
+    #      back to the raw question on any error/empty result).
+    #   2. Include recent turns in the generation prompt so the model can resolve
+    #      references conversationally. History never relaxes the "answer only
+    #      from the retrieved context" grounding rule.
+    # Set conversation_memory=False to A/B against the stateless behaviour.
+    conversation_memory: bool = True
+    # How many most-recent history messages to use (caps prompt tokens / cost).
+    history_turns: int = 6
+
 
     # Embedding concurrency. The embedding model returns a meaningless single
     # vector when given a list (verified), so we must embed one text per call.
