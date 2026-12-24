@@ -106,7 +106,7 @@ STEP 1  EXTRACT: 2 pages
    page 1: 180 chars  | starts: "ACME Coffee Roasters — Employee Handbook  Section…"
    page 2: 125 chars  | starts: "Section 2: Leave Policy  Employees receive 24 day…"
 
-STEP 2  CHUNK: 1 chunk(s)  (chunk_chars=3500, overlap=525)
+STEP 2  CHUNK: 1 chunk(s)  (chunk_chars=1200, overlap=180)
    chunk #0: 305 chars | pages p.1-2
 
 STEP 3  EMBED: 1 chunk(s) -> 1 vector(s), each 768 dims
@@ -120,7 +120,7 @@ What to notice:
 - **Extraction is per page** — page numbers are preserved here so citations work
   later.
 - **Chunking is size-based, not page-based** — the whole 305-char handbook fits
-  in one ~3500-char chunk, so that single chunk spans `p.1-2`. A larger document
+  in one ~1200-char chunk, so that single chunk spans `p.1-2`. A larger document
   would produce many chunks, each tagged with the page range it covers.
 - **Embedding turns text into geometry** — each chunk becomes a fixed-length
   768-number vector. The numbers are not meaningful individually; what matters is

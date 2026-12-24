@@ -15,10 +15,10 @@ web/ (Next.js 16 + React 19)  ──HTTP──▶  ai-service/ (FastAPI)  ──
                                            embeddings + generation
 ```
 
-- **`ai-service/`** — Python FastAPI backend: PDF → chunk → embed → store → retrieve → answer.
+- **`ai-service/`** — Python FastAPI backend: PDF → chunk → embed → store → hybrid-retrieve → re-rank → answer.
   See [`ai-service/README.md`](ai-service/README.md).
 - **`web/`** — Next.js frontend: drag-drop upload and a streaming chat UI with citations.
-- **`PLAN.md`** — the three-phase roadmap (this is Phase 1: plain RAG).
+- **`PLAN.md`** — the three-phase roadmap (currently Phase 2).
 - **`docs/how-rag-works.md`** — a walkthrough of the RAG pipeline with a real trace. Start here to understand how it works.
 
 ## Features
@@ -28,6 +28,29 @@ web/ (Next.js 16 + React 19)  ──HTTP──▶  ai-service/ (FastAPI)  ──
 - **Data retention** — the PDF file is never stored; extracted chunks/embeddings auto-expire **24 hours** after upload (lazy TTL sweep). The window is shown in the UI.
 - **Explicit clear** — a "Clear document" action (with confirmation) deletes a document and its data from the server on demand.
 - **Session resume** — document id + chat history are persisted client-side (localStorage), so an accidental tab close can be resumed (within the retention window) without re-uploading. No login required.
+
+## How it works underneath
+
+DocChat is a RAG pipeline in two phases. [`docs/how-rag-works.md`](docs/how-rag-works.md) has the full walkthrough with a real trace; this is the implementation summary.
+
+**Ingestion** (once, per upload — [`ingest.py`](ai-service/app/ingest.py)):
+
+1. **Extract** text per page with `pypdf` (page numbers are kept — they drive citations).
+2. **Chunk** with a sentence-aware recursive splitter: ~1200-char chunks that break at the best nearby boundary (paragraph → line → sentence → word), never mid-word, with ~15% overlap snapped to a clean boundary.
+3. **Embed** each chunk via Gemini into a 768-dim vector. Calls run through a bounded thread pool (`embed_concurrency`) because the model can't batch — a large speedup on big PDFs while staying under the free-tier cap.
+4. **Store** chunks in Postgres/pgvector, alongside a generated `content_tsv` full-text column (kept in sync automatically) for keyword search.
+
+**Query** (every question — [`retrieve.py`](ai-service/app/retrieve.py) → [`chat.py`](ai-service/app/chat.py)):
+
+1. **Embed the question** with the same model.
+2. **Hybrid retrieve** — two arms in parallel: a **vector** arm (pgvector cosine, for meaning) and a **keyword** arm (Postgres full-text `websearch_to_tsquery`, for exact terms like names/IDs/acronyms the embedding smooths over). Each pulls `fetch_k` candidates.
+3. **Fuse** the two ranked lists with **Reciprocal Rank Fusion** — it combines by rank position, so the arms' incomparable scores (cosine vs. `ts_rank_cd`) need no normalization. This maximizes recall.
+4. **Re-rank** — one LLM call scores the top `rerank_candidates` fused passages for relevance and reorders them, keeping the final `top_k`. This adds precision. **Fail-safe:** any LLM error or unparseable response falls back to the fused order, so it can only help, never break retrieval.
+5. **Generate** — the retrieved chunks go into a grounded prompt ("answer ONLY from the context, cite pages, refuse if absent"); Gemini streams the answer over SSE with citation chips.
+
+Each retrieval stage is independently toggleable for A/B comparison — `HYBRID_SEARCH`, `RERANK` — along with knobs `top_k`, `fetch_k`, `rrf_k`, `rerank_candidates` in [`config.py`](ai-service/app/config.py). All model access goes through a swappable provider interface ([`llm/provider.py`](ai-service/app/llm/provider.py)), so switching providers (or pointing just the re-ranker/eval-judge elsewhere) is a one-file change.
+
+Design constraint across all phases: **zero spend** — Gemini free tier (768-dim embeddings + Flash-class generation) and pgvector on a Neon/Supabase free-tier Postgres.
 
 ## Quick start
 
