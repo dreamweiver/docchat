@@ -9,6 +9,7 @@ interface AgentStepsProps {
 const ICONS: Record<string, string> = {
   search_document: '🔎',
   calculator: '🧮',
+  clarifying_question: '❓',
 }
 
 /** Live agent progress — the tools it called (search / calculate) before answering. */

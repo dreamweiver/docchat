@@ -77,8 +77,35 @@ CALCULATOR = ToolSpec(
     },
 )
 
+CLARIFY_QUESTION = ToolSpec(
+    name="clarifying_question",
+    description=(
+        "Ask the user ONE short clarifying question when the request is genuinely "
+        "ambiguous and no search could resolve it (e.g. the document lists several "
+        "prices and it is unclear which one is meant). Prefer search_document "
+        "whenever searching could answer; only ask when a guess would risk the "
+        "wrong answer. Do not ask more than one question and keep it concise. "
+        "Calling this ends the turn — the question is shown to the user, who will "
+        "reply next."
+    ),
+    parameters={
+        "type": "object",
+        "properties": {
+            "question": {
+                "type": "string",
+                "description": (
+                    "A single, short question to the user that resolves the "
+                    "ambiguity blocking a good answer."
+                ),
+            }
+        },
+        "required": ["question"],
+    },
+)
+
 # The tools offered to the model each turn. Add new tools here and in _dispatch_tool.
-TOOLS = [SEARCH_DOCUMENT, CALCULATOR]
+# clarifying_question is terminal (handled directly in the loop, not via _dispatch_tool).
+TOOLS = [SEARCH_DOCUMENT, CALCULATOR, CLARIFY_QUESTION]
 
 # Final-answer prompt. Unlike the Phase-2 SYSTEM_PROMPT (which grounds strictly on
 # retrieved passages), the agent's answer may also report results computed by its
@@ -107,6 +134,10 @@ You have tools:
   needed (e.g. once per sub-question) to gather evidence.
 - `calculator` — evaluate arithmetic over numbers you found. Use it instead of
   doing math yourself.
+- `clarifying_question` — ask the user ONE short question when the request is
+  genuinely ambiguous and searching cannot resolve which answer is meant. Use
+  this sparingly: prefer searching when a search could answer. Do not over-ask
+  — a normal, specific question should be answered directly, not clarified.
 
 When you have enough, write the final answer.
 
@@ -187,6 +218,8 @@ def _step_summary(call: ToolCall, result_text: str) -> str:
         return f"Searching: {call.args.get('query', '')}"
     if call.name == "calculator":
         return f"Calculating: {call.args.get('expression', '')} = {result_text}"
+    if call.name == "clarifying_question":
+        return f"Asking: {call.args.get('question', '')}"
     return f"Running {call.name}"
 
 
@@ -201,6 +234,11 @@ def run_agent_events(
     stream. Only the final answer's token streaming is lazy. The returned
     iterator yields: each tool ``StepEvent`` (in call order), one
     ``CitationsEvent``, the answer ``TokenEvent``s, then ``DoneEvent``.
+
+    One tool is terminal: ``clarifying_question``. If the model calls it, the
+    loop stops and the question text becomes the turn's answer (one TokenEvent,
+    empty CitationsEvent) instead of a grounded final answer — the user replies
+    next turn via the client-sent history, so no server state is needed.
     """
     provider = get_provider()
     recent = (history or [])[-settings.history_turns :] if settings.conversation_memory else []
@@ -209,6 +247,7 @@ def run_agent_events(
     gathered: list[Retrieved] = []
     steps: list[StepEvent] = []
     tool_notes: list[str] = []  # non-search tool outputs (e.g. calculations) for the final prompt
+    clarification: str | None = None  # set when the agent asks the user to disambiguate (terminal)
 
     for _ in range(settings.max_agent_iterations):
         turn = provider.complete_with_tools(AGENT_SYSTEM_PROMPT, messages, TOOLS)
@@ -217,6 +256,17 @@ def run_agent_events(
         # ToolCallRequest: record the assistant turn, execute each call, feed results back.
         messages.append(Message(role="assistant", tool_calls=turn.calls))
         for call in turn.calls:
+            # clarifying_question is terminal: it is NOT answered back to the model.
+            # A valid call ends the loop and its text becomes the turn's answer; a
+            # blank/missing question is ignored so a malformed call can't yield an
+            # empty answer (the loop then continues normally).
+            if call.name == "clarifying_question":
+                asked = call.args.get("question")
+                if isinstance(asked, str) and asked.strip():
+                    steps.append(StepEvent(tool=call.name, summary=_step_summary(call, asked)))
+                    clarification = asked.strip()
+                    break
+                continue
             result_text, passages = _dispatch_tool(call, document_id)
             gathered.extend(passages)
             if call.name != "search_document":
@@ -232,6 +282,21 @@ def run_agent_events(
                     tool_call_id=call.id,
                 )
             )
+        if clarification is not None:
+            break
+
+    # A clarifying question short-circuits the grounded final answer: the question
+    # itself is the turn's answer, with no citations. The user replies next turn,
+    # carried back via the client-sent history (server stays stateless).
+    if clarification is not None:
+
+        def _emit_clarification() -> Iterator[ChatEvent]:
+            yield from steps
+            yield CitationsEvent(citations=[])
+            yield TokenEvent(text=clarification)
+            yield DoneEvent()
+
+        return _emit_clarification()
 
     citations = _dedupe_passages(gathered)
     # Build the final answer over ALL gathered evidence — the retrieved passages
