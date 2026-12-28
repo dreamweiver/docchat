@@ -136,13 +136,13 @@ def test_calculator_arithmetic(expr, expected):
     "malicious",
     [
         "__import__('os').system('ls')",  # call + name
-        "os.getcwd()",                     # attribute + call
-        "x + 1",                           # bare name
-        "len([1,2])",                      # builtin call
-        "1 if True else 2",                # conditional expr
-        "[1, 2, 3]",                       # list literal
-        "1 == 1",                          # comparison
-        "lambda: 1",                       # lambda
+        "os.getcwd()",  # attribute + call
+        "x + 1",  # bare name
+        "len([1,2])",  # builtin call
+        "1 if True else 2",  # conditional expr
+        "[1, 2, 3]",  # list literal
+        "1 == 1",  # comparison
+        "lambda: 1",  # lambda
     ],
 )
 def test_calculator_rejects_non_arithmetic(malicious):
@@ -172,7 +172,7 @@ def test_safe_eval_direct_returns_number():
 def test_dispatch_calculator_runs_expression():
     call = ToolCall(name="calculator", args={"expression": "15000*6"})
     text, passages = _dispatch_tool(call, "d")
-    assert passages == []           # calculator yields no citations
+    assert passages == []  # calculator yields no citations
     assert text == "90000"
 
 
@@ -332,8 +332,8 @@ def test_immediate_final_answer_without_searching(monkeypatch):
     _patch(monkeypatch, provider, lambda doc, q: (searched.append(q), [])[1])
 
     steps, citations, _answer = _collect(run_agent_events("doc-1", "hello"))
-    assert searched == []       # model chose not to search
-    assert steps == []          # no tools -> no step events
+    assert searched == []  # model chose not to search
+    assert steps == []  # no tools -> no step events
     assert citations == []
     assert provider.tool_turn_calls == 1
 
@@ -369,3 +369,70 @@ def test_history_seeds_the_conversation(monkeypatch):
     roles = [m.role for m in captured["messages"]]
     assert roles == ["user", "assistant", "user"]  # history then the new question
     assert captured["messages"][-1].content == "how tall?"
+
+
+# --- clarifying_question tool (terminal) -------------------------------------
+
+
+def _clarify(question: str, call_id: str = "q1") -> ToolCallRequest:
+    """A one-call clarifying_question request."""
+    return ToolCallRequest(
+        calls=[ToolCall(name="clarifying_question", args={"question": question}, id=call_id)]
+    )
+
+
+def test_step_summary_for_clarifying_question():
+    from app.agent import _step_summary
+
+    call = ToolCall(name="clarifying_question", args={"question": "Which day?"})
+    # The clarifying tool ignores the second arg (there is no tool-result text).
+    assert _step_summary(call, "") == "Asking: Which day?"
+
+
+def test_clarifying_question_short_circuits_the_loop(monkeypatch):
+    # A clarifying_question ends the turn: its text is the answer, no citations,
+    # no search ran, and no grounded final-answer stream was produced.
+    provider = _ScriptedProvider([_clarify("Which day's itinerary do you mean?")])
+    searched = []
+    _patch(monkeypatch, provider, lambda doc, q: (searched.append(q), [])[1])
+
+    steps, citations, answer = _collect(run_agent_events("doc-1", "what's the plan?"))
+
+    assert answer == "Which day's itinerary do you mean?"
+    assert citations == []
+    assert searched == []  # never searched
+    assert provider.stream_prompt is None  # no final-answer generation
+    assert provider.tool_turn_calls == 1  # stopped immediately after the ask
+
+
+def test_clarifying_question_step_is_emitted(monkeypatch):
+    provider = _ScriptedProvider([_clarify("Adults or children?")])
+    _patch(monkeypatch, provider, lambda doc, q: [])
+
+    steps, _citations, _answer = _collect(run_agent_events("doc-1", "how much?"))
+
+    assert [s.tool for s in steps] == ["clarifying_question"]
+    assert steps[0].summary == "Asking: Adults or children?"
+
+
+def test_clarifying_question_event_order(monkeypatch):
+    provider = _ScriptedProvider([_clarify("Which section?")])
+    _patch(monkeypatch, provider, lambda doc, q: [])
+
+    kinds = [type(ev).__name__ for ev in run_agent_events("doc-1", "summarize it")]
+    # step -> (empty) citations -> single token question -> done
+    assert kinds == ["StepEvent", "CitationsEvent", "TokenEvent", "DoneEvent"]
+
+
+def test_clarifying_question_blank_is_ignored(monkeypatch):
+    # A blank question must NOT terminate with an empty answer — the call is a
+    # no-op and the loop continues to the next turn (here, a normal final answer).
+    provider = _ScriptedProvider([_clarify("   "), FinalText(text="done")])
+    _patch(monkeypatch, provider, lambda doc, q: [])
+
+    steps, citations, answer = _collect(run_agent_events("doc-1", "q"))
+
+    assert answer == "final answer"  # fell through to the grounded answer
+    assert steps == []  # blank ask emitted no step
+    assert citations == []
+    assert provider.tool_turn_calls == 2  # blank ask turn + final
