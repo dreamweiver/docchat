@@ -18,7 +18,7 @@ export function AgentSteps({ steps }: AgentStepsProps) {
   return (
     <ul className="border-border mb-2 space-y-1 border-l-2 pl-3">
       {steps.map((step, i) => (
-        <li key={i} className="text-muted-foreground text-xs">
+        <li key={i} className="text-muted-foreground text-sm sm:text-xs">
           <span aria-hidden className="mr-1">
             {ICONS[step.tool] ?? '⚙️'}
           </span>
