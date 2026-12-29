@@ -31,6 +31,7 @@ const components: Components = {
       className="text-primary font-medium underline underline-offset-2"
     >
       {children}
+      <span className="sr-only"> (opens in a new tab)</span>
     </a>
   ),
   code: ({ children }) => (

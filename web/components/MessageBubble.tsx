@@ -60,7 +60,13 @@ function MessageBubbleComponent({ message, active = false }: MessageBubbleProps)
         ) : null}
       </div>
       {time ? (
-        <span className="text-muted-foreground mt-1 px-1 text-[0.7rem] tabular-nums">{time}</span>
+        <time
+          className="text-muted-foreground mt-1 px-1 text-[0.7rem] tabular-nums"
+          dateTime={message.createdAt ? new Date(message.createdAt).toISOString() : undefined}
+          aria-label={`${isUser ? 'Sent' : 'Replied'} at ${time}`}
+        >
+          {time}
+        </time>
       ) : null}
     </div>
   )

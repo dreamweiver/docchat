@@ -60,6 +60,7 @@ export function ChatPanel({ documentId, messages, setMessages }: ChatPanelProps)
           onChange={(e) => setInput(e.target.value)}
           onKeyDown={(e) => e.key === 'Enter' && handleSend()}
           placeholder="Ask about the document…"
+          aria-label="Ask about the document"
           disabled={isStreaming}
           className="border-input bg-background focus:border-ring focus:ring-ring/50 disabled:bg-muted min-w-0 flex-1 rounded-lg border px-3 py-2 text-base outline-none focus:ring-[3px] sm:text-sm"
         />

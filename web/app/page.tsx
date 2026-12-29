@@ -122,6 +122,7 @@ export default function Home() {
           href={REPO_URL}
           target="_blank"
           rel="noopener noreferrer"
+          aria-label="dreamweiver on GitHub (opens in a new tab)"
           className="text-primary font-medium underline underline-offset-2"
         >
           dreamweiver
