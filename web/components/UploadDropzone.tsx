@@ -25,6 +25,7 @@ export function UploadDropzone({ onFile, disabled = false }: UploadDropzoneProps
       role="button"
       tabIndex={0}
       aria-disabled={disabled}
+      aria-label="Upload a PDF: drop a file here or activate to choose one"
       onClick={() => !disabled && inputRef.current?.click()}
       onKeyDown={(e) => {
         if (!disabled && (e.key === 'Enter' || e.key === ' ')) inputRef.current?.click()
@@ -40,8 +41,8 @@ export function UploadDropzone({ onFile, disabled = false }: UploadDropzoneProps
         if (!disabled) handleFiles(e.dataTransfer.files)
       }}
       className={`flex cursor-pointer flex-col items-center justify-center rounded-xl border-2 border-dashed p-10 text-center transition ${
-        dragOver ? 'border-emerald-500 bg-emerald-50' : 'border-gray-300 bg-white'
-      } ${disabled ? 'cursor-not-allowed opacity-50' : 'hover:border-emerald-400'}`}
+        dragOver ? 'border-primary bg-accent' : 'border-border bg-card'
+      } ${disabled ? 'cursor-not-allowed opacity-50' : 'hover:border-primary/60'}`}
     >
       <input
         ref={inputRef}
@@ -50,8 +51,8 @@ export function UploadDropzone({ onFile, disabled = false }: UploadDropzoneProps
         className="hidden"
         onChange={(e) => handleFiles(e.target.files)}
       />
-      <p className="text-sm font-medium text-gray-700">Drop a PDF here, or click to choose</p>
-      <p className="mt-1 text-xs text-gray-400">Text-based PDFs only</p>
+      <p className="text-foreground text-sm font-medium">Drop a PDF here, or click to choose</p>
+      <p className="text-muted-foreground mt-1 text-xs">Text-based PDFs only</p>
     </div>
   )
 }

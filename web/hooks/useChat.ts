@@ -37,7 +37,13 @@ export function useChat({ documentId, setMessages }: UseChatArgs): UseChatResult
       if (!documentId || !question.trim() || isStreaming) return
 
       setError(null)
-      const userMsg: ChatMessage = { id: nextId(), role: 'user', content: question }
+      const now = Date.now()
+      const userMsg: ChatMessage = {
+        id: nextId(),
+        role: 'user',
+        content: question,
+        createdAt: now,
+      }
       const assistantId = nextId()
       // Capture the history (turns before this question) while we append the new
       // pair, so what we send to the backend excludes the in-flight turn and
@@ -48,7 +54,7 @@ export function useChat({ documentId, setMessages }: UseChatArgs): UseChatResult
         return [
           ...prev,
           userMsg,
-          { id: assistantId, role: 'assistant', content: '', citations: [] },
+          { id: assistantId, role: 'assistant', content: '', citations: [], createdAt: now },
         ]
       })
       setIsStreaming(true)

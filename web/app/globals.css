@@ -63,3 +63,19 @@
     @apply bg-background text-foreground font-sans;
   }
 }
+
+/* Typing-dots "working" indicator: dots bounce in sequence (a travelling wave),
+   not in unison. Period is short so the per-dot delay reads as a wave; suppressed
+   under reduced-motion by the component gating the class on motion-safe. */
+@keyframes dot-bounce {
+  0%,
+  60%,
+  100% {
+    transform: translateY(0);
+    opacity: 0.4;
+  }
+  30% {
+    transform: translateY(-4px);
+    opacity: 1;
+  }
+}

@@ -12,7 +12,7 @@ export function RetentionNotice({ retentionHours }: RetentionNoticeProps) {
       : 'Uploaded documents are automatically deleted after a set period.'
 
   return (
-    <p className="flex items-center gap-1.5 text-xs text-gray-400" role="note">
+    <p className="text-muted-foreground flex items-center gap-1.5 text-xs" role="note">
       <span aria-hidden>🔒</span>
       {text} Use “New document” to remove yours sooner.
     </p>

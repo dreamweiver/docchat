@@ -32,6 +32,8 @@ export interface ChatMessage {
   citations?: Citation[]
   /** Agent progress steps (search/calculate), shown before the answer streams. */
   steps?: AgentStep[]
+  /** Epoch ms when this turn was created; rendered as a local time under the bubble. */
+  createdAt?: number
 }
 
 /**
