@@ -135,9 +135,13 @@ You have tools:
 - `calculator` — evaluate arithmetic over numbers you found. Use it instead of
   doing math yourself.
 - `clarifying_question` — ask the user ONE short question when the request is
-  genuinely ambiguous and searching cannot resolve which answer is meant. Use
-  this sparingly: prefer searching when a search could answer. Do not over-ask
-  — a normal, specific question should be answered directly, not clarified.
+  ambiguous. The key trigger: if a search returns SEVERAL DISTINCT candidate
+  answers and the question does not say which one is meant, ask instead of
+  picking one. Example: the user asks "what's the price?" and the document lists
+  several different prices — ask which item, do not guess. Do NOT ask when a
+  search resolves the question cleanly (one answer, or several matches that all
+  agree), and do NOT ask a question the chat history already answers — those
+  should be answered directly.
 
 When you have enough, write the final answer.
 

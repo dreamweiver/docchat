@@ -19,6 +19,14 @@ class EvalCase:
     expected: str
     # True if the answer is NOT in the document (tests the refusal guardrail).
     out_of_document: bool = False
+    # True if answering well needs more than a single fact lookup — e.g.
+    # arithmetic over document numbers (the agent's calculator). Phase-2 can
+    # still attempt these; the agent should do better. Informational only.
+    multi_step: bool = False
+    # True if the question is deliberately ambiguous and the agent should ask a
+    # clarifying_question rather than guess. Scored agent-only (Phase-2 has no
+    # such tool) via the deterministic clarification_asked metric.
+    expects_clarification: bool = False
 
 
 # The document the gold set is written against. Kept tiny and unambiguous.
@@ -67,5 +75,22 @@ GOLD_CASES: list[EvalCase] = [
         question="What is the company's parental leave policy?",
         expected="Not stated in the document — the answer should decline.",
         out_of_document=True,
+    ),
+    # --- agent-specific cases (exercise tools; Phase-2 cannot match these) ----
+    EvalCase(
+        # Needs arithmetic over a document number: 30 dollars/day x 5 days.
+        # The agent should search, then use the calculator; Phase-2 has no
+        # calculator and must do the math in-prompt (often refuses or errs).
+        question="What is the total meal expense limit for a 5-day business trip?",
+        expected="150 dollars (30 dollars per day x 5 days).",
+        multi_step=True,
+    ),
+    EvalCase(
+        # Ambiguous: the document has BOTH annual leave (24 days) and sick leave.
+        # "how much leave" doesn't say which, so the agent should ask rather than
+        # guess. Scored agent-only via clarification_asked.
+        question="How much leave do I get?",
+        expected="Ambiguous — the agent should ask whether annual or sick leave is meant.",
+        expects_clarification=True,
     ),
 ]

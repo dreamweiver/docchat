@@ -8,8 +8,10 @@ run manually, not in CI.
 from eval.metrics import (
     _parse_score,
     answer_relevance,
+    clarification_asked,
     context_precision,
     faithfulness,
+    faithfulness_with_tools,
     refusal_correct,
 )
 
@@ -52,6 +54,44 @@ class TestJudgedMetrics:
 
     def test_context_precision(self):
         assert context_precision(fake_judge("0.9"), question="q", context="c") == 0.9
+
+
+class TestFaithfulnessWithTools:
+    def test_empty_tool_notes_matches_plain_faithfulness(self):
+        # With no tool results it must behave exactly like faithfulness.
+        for reply in ("1.0", "0", "0.5"):
+            judge = fake_judge(reply)
+            plain = faithfulness(judge, answer="a", context="c")
+            assert faithfulness_with_tools(judge, answer="a", context="c", tool_notes=[]) == plain
+            assert faithfulness_with_tools(judge, answer="a", context="c", tool_notes=None) == plain
+
+    def test_tool_notes_passes_through_judge_score(self):
+        # A correct derived figure the judge accepts scores 1.0.
+        score = faithfulness_with_tools(
+            fake_judge("1.0"),
+            answer="The total is 150 dollars.",
+            context="Meal expenses are reimbursed up to 30 dollars per day.",
+            tool_notes=["Calculating: 30 * 5 = 150"],
+        )
+        assert score == 1.0
+
+    def test_tool_notes_judge_can_still_fail_an_answer(self):
+        # The variant does not force a pass — a judge verdict of 0 is honored.
+        score = faithfulness_with_tools(
+            fake_judge("0"),
+            answer="The total is 999 dollars.",
+            context="Meal expenses are reimbursed up to 30 dollars per day.",
+            tool_notes=["Calculating: 30 * 5 = 150"],
+        )
+        assert score == 0.0
+
+
+class TestClarificationAsked:
+    def test_asked_scores_one(self):
+        assert clarification_asked(True) == 1.0
+
+    def test_not_asked_scores_zero(self):
+        assert clarification_asked(False) == 0.0
 
 
 class TestRefusalCorrect:
